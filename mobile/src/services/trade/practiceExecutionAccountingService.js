@@ -1,3 +1,12 @@
+
+import {
+  withPracticePortfolioTransaction
+} from "../../features/investor/practicePortfolioTransactionAdapter";
+
+import {
+  getPracticeAdmissionRuntimeStatus
+} from "../../features/investor/practiceAdmissionRuntime";
+
 import {
   loadInvestorContext,
   savePracticePortfolio
@@ -869,6 +878,45 @@ export async function preflightCanonicalPracticeExecutionOrders(
   });
 }
 
+function samePracticeSettlementEvidence(left, right) {
+  if (left === right) return true;
+
+  if (
+    left === null ||
+    right === null ||
+    typeof left !== typeof right
+  ) {
+    return false;
+  }
+
+  if (typeof left !== "object") {
+    return false;
+  }
+
+  if (Array.isArray(left) !== Array.isArray(right)) {
+    return false;
+  }
+
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+
+  if (
+    leftKeys.length !== rightKeys.length ||
+    leftKeys.some((key, index) =>
+      key !== rightKeys[index]
+    )
+  ) {
+    return false;
+  }
+
+  return leftKeys.every(key =>
+    samePracticeSettlementEvidence(
+      left[key],
+      right[key]
+    )
+  );
+}
+
 export async function settlePracticeExecutionOrder({
   order,
   trade = {}
@@ -881,8 +929,23 @@ export async function settlePracticeExecutionOrder({
     throw error;
   }
 
-  const context = await loadInvestorContext();
-  const practice = context?.practicePortfolio || {};
+
+const owner =
+  getPracticeAdmissionRuntimeStatus().activeOwner;
+
+if (!owner) {
+  const error = new Error("PRACTICE_AUTH_REQUIRED");
+  error.code = "PRACTICE_AUTH_REQUIRED";
+  throw error;
+}
+
+return withPracticePortfolioTransaction(
+  owner,
+  async transaction => {
+    const practice = transaction.portfolio;
+    const storage = transaction.storage;
+
+  ;
   const holdings = Array.isArray(practice?.holdings)
     ? practice.holdings
     : [];
@@ -894,40 +957,75 @@ export async function settlePracticeExecutionOrder({
       order.id
     );
 
+
+if (durableSettlement?.applied === true) {
+  const durableTrade =
+    durableSettlement.simulatedTrade;
+
   if (
-    durableSettlement?.applied === true
+    durableSettlement.executionOrderId !==
+      String(order.id) ||
+    durableTrade?.executionOrderId !==
+      String(order.id)
   ) {
-    const durableTrade =
-      durableSettlement?.simulatedTrade ||
-      null;
-
-    let historyRecovery = {
-      repaired: false,
-      alreadyPresent: false
-    };
-
-    if (durableTrade?.executionOrderId) {
-      historyRecovery =
-        await ensurePracticeTradeHistoryRecord(
-          durableTrade
-        );
-    }
-
-    return {
-      alreadyApplied: true,
-
-      historyRecovered:
-        historyRecovery.repaired === true,
-
-      accounting:
-        durableSettlement
-          .practiceAccounting ||
-        durableSettlement,
-
-      trade:
-        durableTrade
-    };
+    throw new Error(
+      "PRACTICE_SETTLEMENT_EVIDENCE_CONFLICT"
+    );
   }
+
+  const rawHistory =
+    await storage.getItem("practiceSimulatedTrades");
+
+  const history = rawHistory
+    ? JSON.parse(rawHistory)
+    : [];
+
+  if (!Array.isArray(history)) {
+    throw new Error("PRACTICE_HISTORY_INVALID");
+  }
+
+  const matches = history.filter(
+    item =>
+      String(item?.executionOrderId || "") ===
+      String(order.id)
+  );
+
+  if (matches.length > 1) {
+    throw new Error("PRACTICE_HISTORY_DUPLICATE");
+  }
+
+  let historyRecovered = false;
+
+  if (matches.length === 1) {
+    if (
+      !samePracticeSettlementEvidence(
+        matches[0],
+        durableTrade
+      )
+    ) {
+      throw new Error(
+        "PRACTICE_SETTLEMENT_EVIDENCE_CONFLICT"
+      );
+    }
+  } else {
+    await storage.setItem(
+      "practiceSimulatedTrades",
+      JSON.stringify([...history, durableTrade])
+    );
+
+    historyRecovered = true;
+  }
+
+  return {
+    alreadyApplied: true,
+    historyRecovered,
+    accounting:
+      durableSettlement.practiceAccounting ||
+      durableSettlement,
+    trade: durableTrade
+  };
+}
+
 
   /*
    * OMS-local accounting evidence is not the canonical
@@ -989,8 +1087,18 @@ export async function settlePracticeExecutionOrder({
       estimate
     });
 
-  const history =
-    await loadPracticeTradeHistory();
+
+const rawHistory =
+  await storage.getItem("practiceSimulatedTrades");
+
+const history = rawHistory
+  ? JSON.parse(rawHistory)
+  : [];
+
+if (!Array.isArray(history)) {
+  throw new Error("PRACTICE_HISTORY_INVALID");
+}
+
 
   const existingTrade = history.find(
     (item) =>
@@ -998,17 +1106,13 @@ export async function settlePracticeExecutionOrder({
       String(order.id)
   );
 
-  if (existingTrade) {
-    return {
-      alreadyApplied: true,
-      accounting:
-        existingTrade.practiceAccounting || {
-          applied: true,
-          tradeId: existingTrade.id || null,
-          executionOrderId: order.id
-        }
-    };
-  }
+
+if (existingTrade) {
+  throw new Error(
+    "PRACTICE_SETTLEMENT_EVIDENCE_CONFLICT"
+  );
+}
+
 
   const appliedAt = new Date().toISOString();
   const tradeId =
@@ -1115,30 +1219,50 @@ export async function settlePracticeExecutionOrder({
    * the Practice portfolio twice even if a
    * later history/OMS write was interrupted.
    */
-  await savePracticePortfolio({
-    ...practice,
 
-    holdings:
-      nextPortfolio,
+const investedAmount = nextPortfolio.reduce(
+  (sum, item) =>
+    sum +
+    number(item?.quantity ?? item?.qty) *
+    number(
+      item?.averagePrice ??
+      item?.averageCost
+    ),
+  0
+);
 
-    availableCash:
-      estimate.remainingCash,
+const holdingsValue = nextPortfolio.reduce(
+  (sum, item) =>
+    sum +
+    number(item?.quantity ?? item?.qty) *
+    number(item?.marketPrice ?? item?.price),
+  0
+);
 
-    practiceSettlements,
+await transaction.savePortfolio({
+  ...practice,
+  holdings: nextPortfolio,
+  availableCash: estimate.remainingCash,
+  investedAmount,
+  holdingsValue,
+  totalValue:
+    holdingsValue + estimate.remainingCash,
+  practiceRevision:
+    number(practice?.practiceRevision) + 1,
+  practiceSettlements,
+  status: "ACTIVE",
+  lastActivityType:
+    "GATECEP_BROKER_PRACTICE_FILL",
+  lastPracticeSettlementAt: settledAt
+});
 
-    status:
-      "ACTIVE",
 
-    lastActivityType:
-      "GATECEP_BROKER_PRACTICE_FILL",
 
-    lastPracticeSettlementAt:
-      settledAt
-  });
+await storage.setItem(
+  "practiceSimulatedTrades",
+  JSON.stringify([...history, simulatedTrade])
+);
 
-  await ensurePracticeTradeHistoryRecord(
-    simulatedTrade
-  );
 
   return {
     alreadyApplied: false,
@@ -1147,4 +1271,6 @@ export async function settlePracticeExecutionOrder({
     holdings: nextPortfolio,
     availableCash: estimate.remainingCash
   };
+
+  });
 }
