@@ -213,18 +213,18 @@ for (let i = 0; i < 1000; i += 1) {
 
   assert.equal(
     realEvents.length,
-    0
+    4
   );
 
   console.log(
-    "CONFIRMED GAP: global 1000-event retention can fully evict an older REAL execution lifecycle."
+    "PASS: complete REAL lifecycle survives retention pressure."
   );
 }
 
 
 // =========================================================
 // Scenario 3:
-// Partial lifecycle truncation is possible.
+// REAL lifecycle truncation must be prevented.
 // =========================================================
 
 state.storage.clear();
@@ -262,13 +262,13 @@ for (let i = 0; i < 997; i += 1) {
     `INFO: partial REAL lifecycle events remaining = ${realEvents.length}`
   );
 
-  assert.ok(
-    realEvents.length > 0 &&
-    realEvents.length < 4
+  assert.equal(
+    realEvents.length,
+    4
   );
 
   console.log(
-    "CONFIRMED GAP: retention can preserve only part of one REAL order lifecycle."
+    "PASS: REAL lifecycle remains complete at the retention boundary."
   );
 }
 

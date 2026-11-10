@@ -45,9 +45,36 @@ import { pool } from "../../database/db.js";
 
 export function normalizeBroker(value) {
   const raw =
-    String(value || "GATECEP-DEMO")
+    String(value ?? "")
       .trim()
       .toUpperCase();
+
+  if (!raw) {
+    const error = new Error(
+      "An explicit real broker is required."
+    );
+    error.code = "REAL_BROKER_REQUIRED";
+    error.status = 400;
+    throw error;
+  }
+
+  if ([
+    "GATECEP-DEMO",
+    "GATECEP DEMO",
+    "GATECEP BROKER",
+    "GATECEP_PRACTICE",
+    "GATECEP PRACTICE",
+    "PRACTICE",
+    "SIM",
+    "SIMULATION BROKER"
+  ].includes(raw)) {
+    const error = new Error(
+      "Practice broker cannot be registered as a real broker account."
+    );
+    error.code = "PRACTICE_BROKER_NOT_ALLOWED";
+    error.status = 400;
+    throw error;
+  }
 
   if (
     raw === "ABC" ||
@@ -126,13 +153,17 @@ export async function createBrokerLink(userId, payload = {}) {
     VALUES ($1,$2,$3,$4,$5,'ACTIVE',NOW(),NOW())
     ON CONFLICT (
       user_id,
-      broker,
-      client_number,
-      cds_number
+      broker
     )
     DO UPDATE SET
       status = 'ACTIVE',
       updated_at = NOW()
+    WHERE
+      user_broker_links.client_number
+        IS NOT DISTINCT FROM EXCLUDED.client_number
+      AND
+      user_broker_links.cds_number
+        IS NOT DISTINCT FROM EXCLUDED.cds_number
     RETURNING
       id,
       user_id AS "userId",
@@ -147,8 +178,7 @@ export async function createBrokerLink(userId, payload = {}) {
       uuid(),
       userId,
       normalizeBroker(
-        payload.broker ||
-        "GATECEP-DEMO"
+        payload.broker
       ),
       requireIdentityText(
         payload.clientNumber,
@@ -160,6 +190,15 @@ export async function createBrokerLink(userId, payload = {}) {
       )
     ]
   );
+
+  if (result.rows.length !== 1) {
+    const error = new Error(
+      "An existing broker link has a different client number or CDS identity."
+    );
+    error.code = "BROKER_LINK_IDENTITY_CONFLICT";
+    error.status = 409;
+    throw error;
+  }
 
   return result.rows[0];
 }

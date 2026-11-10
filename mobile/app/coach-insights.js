@@ -28,7 +28,7 @@ import { saveTradeBasket } from "../src/trade/tradeBasketStore";
 import {
   userGetItem,
   userSetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 
 export default function Coach() {
   const { width: viewportWidth } = useWindowDimensions();

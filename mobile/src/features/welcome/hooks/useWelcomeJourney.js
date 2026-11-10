@@ -5,7 +5,7 @@ import { createInvestorDNA } from "../../investor-dna/api/investorDNAApi";
 import {
   userGetItem,
   userSetItem
-} from "../../../auth/userStorage";
+} from "../../../services/auth/userStorage";
 
 const INITIAL_ANSWERS = {
   goal: null,

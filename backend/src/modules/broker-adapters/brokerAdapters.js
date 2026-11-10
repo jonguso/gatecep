@@ -7,6 +7,23 @@ const ADAPTERS = {
 };
 
 export function getBrokerAdapter(brokerId = "GATECEP-DEMO") {
-  const key = String(brokerId || "GATECEP-DEMO").toUpperCase();
-  return ADAPTERS[key] || gatecepDemoAdapter;
+  const key = String(brokerId ?? "")
+    .trim()
+    .toUpperCase();
+
+  const adapter = ADAPTERS[key];
+
+  if (!adapter) {
+    const error = new Error(
+      "Broker API execution is not available for this broker. " +
+      "Use the investor document-upload workflow."
+    );
+
+    error.code = "BROKER_API_NOT_AVAILABLE";
+    error.status = 409;
+
+    throw error;
+  }
+
+  return adapter;
 }

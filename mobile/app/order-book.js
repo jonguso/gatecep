@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import { router } from "expo-router";
 
-import { userGetItem } from "../src/auth/userStorage";
+import { userGetItem } from "../src/services/auth/userStorage";
 
 // PC-030M20AV3D RESPONSIVE CALIBRATION
 export default function OrderBook() {

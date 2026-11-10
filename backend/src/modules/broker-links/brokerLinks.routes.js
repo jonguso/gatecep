@@ -33,6 +33,45 @@ router.post("/", authRequired, async (req, res) => {
       broker
     });
   } catch (error) {
+    if ([
+      "REAL_BROKER_REQUIRED",
+      "PRACTICE_BROKER_NOT_ALLOWED"
+    ].includes(error.code)) {
+      return res.status(400).json({
+        ok: false,
+        code: error.code,
+        error: error.message
+      });
+    }
+
+    if (error.code === "BROKER_IDENTITY_REQUIRED") {
+      return res.status(400).json({
+        ok: false,
+        code: error.code,
+        error: error.message
+      });
+    }
+
+    if (error.code === "INVESTOR_PROFILE_REQUIRED") {
+      return res.status(404).json({
+        ok: false,
+        code: error.code,
+        error: error.message
+      });
+    }
+
+    if ([
+      "BROKER_CDS_REQUIRED",
+      "BROKER_CDS_CONFLICT",
+      "BROKER_LINK_IDENTITY_CONFLICT"
+    ].includes(error.code)) {
+      return res.status(409).json({
+        ok: false,
+        code: error.code,
+        error: error.message
+      });
+    }
+
     res.status(500).json({
       ok: false,
       error: error.message

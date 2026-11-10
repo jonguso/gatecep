@@ -13,8 +13,7 @@ import { getInvestorProfile } from "../src/features/profile/api/investorProfileA
 import { loadUnifiedPortfolio } from "../src/portfolio/unifiedPortfolioApi";
 import { getUserCash } from "../src/features/cash/api/userCashApi";
 import { getUserBrokers } from "../src/features/brokers/api/userBrokerApi";
-import { userGetItem } from "../src/auth/userStorage";
-import { logout } from "../src/auth/authStore";
+import { userGetItem } from "../src/services/auth/userStorage";
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
 import { ContainedPanel } from "../src/components/mobile/MobileUI";
 import {
@@ -22,7 +21,7 @@ import {
 } from "../src/features/profile/investorProfileContract";
 
 export default function MyProfile() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   const [profile, setProfile] = useState(null);
   const [broker, setBroker] = useState(null);

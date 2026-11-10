@@ -2,7 +2,7 @@ import {
   userGetItem,
   userSetItem,
   userRemoveItem
-} from "../../auth/userStorage";
+} from "../../services/auth/userStorage";
 import {
   loadBrokerAccounts
 } from "../../services/brokers/brokerAccountStore";
@@ -754,8 +754,22 @@ export async function syncConnectedBrokerMirror() {
   const accounts = (await loadBrokerAccounts()).filter((account) => {
     const brokerId = String(account?.brokerId || account?.id || "").toUpperCase();
     const mode = String(account?.connectionMode || "").toUpperCase();
+    const status = String(account?.status || "").toUpperCase();
 
-    return !["SIM", "GATECEP_PRACTICE"].includes(brokerId) && !mode.includes("PRACTICE") && !mode.includes("DEMO") && !mode.includes("SIMULATION");
+    const active =
+      account?.connected === true &&
+      account?.linked === true &&
+      status !== "INACTIVE" &&
+      status !== "DISCONNECTED" &&
+      status !== "SUSPENDED";
+
+    const realBroker =
+      !["SIM", "GATECEP_PRACTICE"].includes(brokerId) &&
+      !mode.includes("PRACTICE") &&
+      !mode.includes("DEMO") &&
+      !mode.includes("SIMULATION");
+
+    return active && realBroker;
   });
 
   if (!accounts.length) {

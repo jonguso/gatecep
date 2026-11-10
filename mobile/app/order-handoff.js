@@ -14,7 +14,7 @@ import {
   buildText
 } from "../src/execution/orderHandoff";
 import { router } from "expo-router";
-import { userSetItem } from "../src/auth/userStorage";
+import { userSetItem } from "../src/services/auth/userStorage";
 
 export default function OrderHandoff() {
   const [pack, setPack] = useState(null);

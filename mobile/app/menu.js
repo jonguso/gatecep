@@ -1,10 +1,8 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { useAuth } from "../src/features/auth/hooks/useAuth";
-import { logout } from "../src/auth/authStore";
 import {
   CollapsibleSection,
   MobileHeader,
@@ -55,7 +53,7 @@ export const MENU_SECTIONS = [
 ];
 
 export default function Menu() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   const isAdmin =
     String(user?.role || "")
@@ -81,9 +79,6 @@ export default function Menu() {
 
   async function handleLogout() {
     await logout();
-    await AsyncStorage.removeItem("gatecepSession");
-    await AsyncStorage.removeItem("gatecepCurrentUserId");
-    await AsyncStorage.setItem("gatecepIsLoggedIn", "false");
     router.replace("/login");
   }
 

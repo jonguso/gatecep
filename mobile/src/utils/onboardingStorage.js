@@ -1,7 +1,7 @@
 import {
   userGetItem,
   userSetItem
-} from "../auth/userStorage";
+} from "../services/auth/userStorage";
 
 export async function saveProfile(partial = {}) {
   const raw = await userGetItem("investorProfile");

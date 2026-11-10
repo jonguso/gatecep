@@ -25,7 +25,7 @@ export async function listUserPortfolio(userId, options = {}) {
   const broker = options?.broker;
 
   let where = `WHERE user_id = $1
-    AND COALESCE(broker, '') NOT IN ('GATECEP-DEMO', 'PRACTICE')
+    AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
     AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'`;
 
   if (broker && broker !== "ALL") {
@@ -72,14 +72,14 @@ export async function listUserPortfolioAccounts(userId) {
         SELECT broker, COUNT(*) AS holdings_count, SUM(market_value) AS total_value
         FROM user_portfolios
         WHERE user_id = $1
-          AND COALESCE(broker, '') NOT IN ('GATECEP-DEMO', 'PRACTICE')
+          AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
           AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'
         GROUP BY broker
       ), real_cash AS (
         SELECT broker, SUM(cash_balance) AS available_cash
         FROM user_cash_balances
         WHERE user_id = $1
-          AND COALESCE(broker, '') NOT IN ('GATECEP-DEMO', 'PRACTICE')
+          AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
           AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'
         GROUP BY broker
       )
@@ -429,7 +429,7 @@ export async function replaceUserPortfolioSnapshotWithQueryable(
     `DELETE FROM user_portfolios
      WHERE user_id = $1
        AND COALESCE(broker, '') NOT LIKE '%|%'
-       AND COALESCE(broker, '') NOT IN ('GATECEP-DEMO', 'PRACTICE')
+       AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
        AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'`,
     [userId]
   );
@@ -438,7 +438,7 @@ export async function replaceUserPortfolioSnapshotWithQueryable(
     `DELETE FROM user_cash_balances
      WHERE user_id = $1
        AND COALESCE(broker, '') NOT LIKE '%|%'
-       AND COALESCE(broker, '') NOT IN ('GATECEP-DEMO', 'PRACTICE')
+       AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
        AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'`,
     [userId]
   );

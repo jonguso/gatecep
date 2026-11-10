@@ -18,7 +18,7 @@ import {
 import {
   userGetItem,
   userSetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 import {
   mergeInvestorProfileStorage,
   mergeProfileSources,

@@ -50,6 +50,14 @@ export async function executeBrokerPortfolioImport({
   requestId,
   executedBy = "CURRENT_USER"
 }) {
+  // C78CH-R8E1H24:
+  // This legacy workflow obtains approval from the
+  // Practice reconciliation action store.
+  // Practice approval cannot authorize REAL portfolio writes.
+  throw new Error(
+    "PRACTICE_ACTION_REAL_IMPORT_FORBIDDEN: A verified REAL reconciliation approval workflow is required."
+  );
+
   if (!requestId) {
     throw new Error(
       "Import request ID is required."

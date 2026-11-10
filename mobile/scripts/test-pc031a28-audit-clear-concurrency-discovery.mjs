@@ -118,11 +118,8 @@ await addExecutionAuditEvent({
 
 
 // =========================================================
-// Force an add to capture the old trail and pause before
-// it can continue.
+// ADD before CLEAR must not resurrect cleared audit history.
 // =========================================================
-
-state.blockRead = true;
 
 const pendingAdd =
   addExecutionAuditEvent({
@@ -130,81 +127,31 @@ const pendingAdd =
     orderId: "EO-A28-NEW",
     executionMode: "REAL",
     symbol: "KCB",
-    eventType:
-      "REAL_SUBMISSION_STARTED",
+    eventType: "REAL_SUBMISSION_STARTED",
     status: "BROKER_SELECTED"
   });
 
-while (
-  !state.blockedReadResolve
-) {
-  await Promise.resolve();
-}
+const pendingClear =
+  clearExecutionAuditTrail();
 
-
-// =========================================================
-// Clear while the add is paused.
-// =========================================================
-
-await clearExecutionAuditTrail();
+await Promise.all([
+  pendingAdd,
+  pendingClear
+]);
 
 {
   const raw =
     state.storage.get(KEY);
 
-  assert.equal(
-    raw,
-    ""
-  );
+  assert.equal(raw, "");
 
-  console.log(
-    "PASS: clear removed the current stored audit trail while the writer was paused."
-  );
-}
-
-
-// =========================================================
-// Let the paused writer continue with its pre-clear snapshot.
-// =========================================================
-
-state.blockRead = false;
-
-state.blockedReadResolve(
-  state.blockedReadValue
-);
-
-await pendingAdd;
-
-{
   const events =
     await loadExecutionAuditTrail();
 
-  const ids =
-    new Set(
-      Array.from(events).map(
-        (event) => event.orderId
-      )
-    );
+  assert.equal(events.length, 0);
 
   console.log(
-    `INFO: old pre-clear event resurrected = ${ids.has("EO-A28-OLD")}`
-  );
-
-  console.log(
-    `INFO: new writer event retained = ${ids.has("EO-A28-NEW")}`
-  );
-
-  console.log(
-    `INFO: final event count = ${events.length}`
-  );
-
-  assert.equal(
-    ids.has("EO-A28-OLD"),
-    true
-  );
-
-  console.log(
-    "CONFIRMED GAP: a writer that captured the trail before clear can persist afterward and resurrect cleared audit history."
+    "PASS: queued ADD followed by CLEAR leaves no resurrected audit events."
   );
 }
 

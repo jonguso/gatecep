@@ -9,7 +9,7 @@ import { router } from "expo-router";
 
 import {
   userSetItem
-} from "../../src/auth/userStorage";
+} from "../../src/services/auth/userStorage";
 
 export default function Welcome() {
   async function createAccount() {

@@ -51,6 +51,9 @@ router.get("/", authRequired, async (req, res) => {
     `
     SELECT
       user_id AS "userId",
+      cds_number AS "cdsNumber",
+      cds_verification_status AS "cdsVerificationStatus",
+      cds_verified_at AS "cdsVerifiedAt",
       goal,
       risk,
       experience,

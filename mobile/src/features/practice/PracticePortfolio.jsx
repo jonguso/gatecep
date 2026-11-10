@@ -20,7 +20,7 @@ import { router } from "expo-router";
 import {
   userGetItem,
   userSetItem
-} from "../../auth/userStorage";
+} from "../../services/auth/userStorage";
 
 import CoachInsightCard from "./components/CoachInsightCard";
 import ConfidenceMeter from "./components/ConfidenceMeter";

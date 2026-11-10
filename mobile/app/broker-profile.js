@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Pressable,
@@ -12,7 +12,8 @@ import { router } from "expo-router";
 import {
   userGetItem,
   userSetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
+import { getStoredUser } from "../src/features/auth/storage/authStorage";
 import { addUserBroker } from "../src/features/brokers/api/userBrokerApi";
 import { BROKERS, getDefaultBroker } from "../src/constants/brokers";
 import { upsertBrokerAccount, resolveCanonicalBrokerId } from "../src/services/brokers/brokerAccountStore";
@@ -38,6 +39,9 @@ export default function BrokerProfile() {
   });
 
   const [status, setStatus] = useState("");
+  const [saving, setSaving] = useState(false);
+  const saveInProgressRef = useRef(false);
+  const confirmedRegistrationRef = useRef(null);
 
   useEffect(() => {
     loadExistingProfile();
@@ -65,62 +69,283 @@ export default function BrokerProfile() {
   }
 
   async function saveProfile() {
+    if (saveInProgressRef.current) return false;
+
+    const selectedBroker = BROKERS.find(
+      (item) => item.code === form.broker
+    );
+
+    if (!selectedBroker) {
+      Alert.alert(
+        "Broker selection required",
+        "Select a supported broker."
+      );
+      return false;
+    }
+
+    const isPractice = selectedBroker.type === "demo";
+
+    const clientNumber = String(
+      form.clientNumber || ""
+    ).trim();
+
+    const cdsNumber = String(
+      form.cdsNumber || ""
+    ).trim();
+
+    if (!isPractice && selectedBroker.type !== "broker") {
+      Alert.alert(
+        "Broker unavailable",
+        "This broker is not yet supported for account registration."
+      );
+      return false;
+    }
+
+    if (!isPractice && (!clientNumber || !cdsNumber)) {
+      Alert.alert(
+        "Broker identity required",
+        "Enter your broker client ID and investor CDS number."
+      );
+      return false;
+    }
+
+    saveInProgressRef.current = true;
+    setSaving(true);
+    let registrationConfirmed = false;
+
     try {
+      let cloudBroker = null;
+
+      if (!isPractice) {
+        const authUser = await getStoredUser();
+        const authenticatedUserId = String(
+          authUser?.id || ""
+        ).trim().toLowerCase();
+
+        if (!authenticatedUserId) {
+          confirmedRegistrationRef.current = null;
+          throw new Error(
+            "An authenticated user identity is required to register a broker."
+          );
+        }
+
+        const identityKey = JSON.stringify([
+          authenticatedUserId,
+          selectedBroker.code,
+          clientNumber,
+          cdsNumber
+        ]);
+
+        const cached = confirmedRegistrationRef.current;
+
+        if (cached?.identityKey === identityKey) {
+          cloudBroker = cached.cloudBroker;
+        } else {
+          confirmedRegistrationRef.current = null;
+          cloudBroker = await addUserBroker({
+            broker: selectedBroker.code,
+            clientNumber,
+            cdsNumber
+          });
+        }
+
+        if (
+          !cloudBroker ||
+          !cloudBroker.id ||
+          !cloudBroker.userId ||
+          String(cloudBroker.userId).trim().toLowerCase() !== authenticatedUserId ||
+          cloudBroker.broker !== selectedBroker.code ||
+          String(cloudBroker.clientNumber || "").trim() !== clientNumber ||
+          String(cloudBroker.cdsNumber || "").trim() !== cdsNumber
+        ) {
+          throw new Error(
+            "Broker registration response did not confirm the requested identity."
+          );
+        }
+        confirmedRegistrationRef.current = {
+          identityKey,
+          cloudBroker
+        };
+        registrationConfirmed = true;
+      }
+
+      if (cloudBroker) {
+        const currentAuthUser = await getStoredUser();
+        const currentAuthUserId = String(
+          currentAuthUser?.id || ""
+        ).trim().toLowerCase();
+
+        if (
+          currentAuthUserId !==
+          String(cloudBroker.userId).trim().toLowerCase()
+        ) {
+          confirmedRegistrationRef.current = null;
+          throw new Error(
+            "Authenticated user changed during broker registration."
+          );
+        }
+      }
+
       const baseProfile = {
-        id: `BP-${Date.now()}`,
-        broker: form.broker,
-        name: form.broker,
-        brokerName: form.broker,
-        nickname: form.broker,
-        clientNumber: form.clientNumber.trim(),
-        cdsNumber: form.cdsNumber.trim(),
-        brokerEmail: form.brokerEmail.trim(),
+        id: cloudBroker?.id || "GATECEP_PRACTICE",
+        broker: selectedBroker.code,
+        name: selectedBroker.name,
+        brokerName: selectedBroker.name,
+        nickname: selectedBroker.name,
+        clientNumber: isPractice ? "" : clientNumber,
+        cdsNumber: isPractice ? "" : cdsNumber,
+        brokerEmail: String(form.brokerEmail || "").trim(),
         defaultBroker: true,
-        linked: false,
-        status: "CONNECTED_MANUAL",
-        connectionMode: "MANUAL_PROFILE",
-        verificationMode: "STATEMENT_MATCH",
-        source: "USER_PROVIDED",
+        linked: !isPractice,
+        connected: true,
+        status: isPractice ? "PRACTICE" : "ACTIVE",
+        connectionMode: isPractice
+          ? "PRACTICE"
+          : "MANUAL_PROFILE",
+        verificationMode: isPractice
+          ? "PRACTICE"
+          : "STATEMENT_MATCH",
+        source: isPractice
+          ? "LOCAL_PRACTICE"
+          : "CLOUD_CONFIRMED",
         updatedAt: new Date().toISOString()
       };
 
-      await userSetItem("brokerProfile", JSON.stringify(baseProfile));
-      await userSetItem("brokerProfileSkipped", "false");
-      await userSetItem("defaultBrokerProfile", JSON.stringify(baseProfile));
-      await userSetItem("brokerProfiles", JSON.stringify([baseProfile]));
+      const assertRegistrationUser = async () => {
+        if (!cloudBroker) return;
 
-      const cloudBroker = await addUserBroker({
-  broker: baseProfile.broker,
-  clientNumber: baseProfile.clientNumber,
-  cdsNumber: baseProfile.cdsNumber
-});
+        const activeUser = await getStoredUser();
+        const activeUserId = String(
+          activeUser?.id || ""
+        ).trim().toLowerCase();
 
-await userSetItem(
-  "cloudBrokerProfile",
-  JSON.stringify(cloudBroker)
-);
+        if (
+          !activeUserId ||
+          activeUserId !==
+            String(cloudBroker.userId).trim().toLowerCase()
+        ) {
+          confirmedRegistrationRef.current = null;
+          throw new Error(
+            "Authenticated user changed during broker profile synchronization."
+          );
+        }
+      };
 
-      await upsertBrokerAccount({
-        brokerId: resolveCanonicalBrokerId(baseProfile.broker),
-        brokerName: baseProfile.brokerName,
-        clientNumber: baseProfile.clientNumber,
-        nickname: baseProfile.nickname,
-        defaultBroker: true, status: "ACTIVE",
-        connectionMode: "MANUAL_PROFILE", apiMode: "PENDING_BROKER_API"
-      });
+      await assertRegistrationUser();
 
-      const verify = await userGetItem("brokerProfile");
+      const previousRaw = await userGetItem("brokerProfiles");
 
-      if (!verify) {
-        throw new Error("Save verification failed.");
+      let profiles = [];
+
+      if (previousRaw) {
+        try {
+          const parsed = JSON.parse(previousRaw);
+          if (Array.isArray(parsed)) profiles = parsed;
+        } catch {
+          throw new Error(
+            "Existing broker profiles could not be read safely."
+          );
+        }
       }
 
-      setStatus("Broker profile saved successfully.");
+      const existingIndex = profiles.findIndex(
+        (item) =>
+          item?.broker === baseProfile.broker &&
+          String(item?.clientNumber || "").trim() ===
+            baseProfile.clientNumber
+      );
+
+      if (existingIndex >= 0) {
+        profiles[existingIndex] = {
+          ...profiles[existingIndex],
+          ...baseProfile
+        };
+      } else {
+        profiles.push(baseProfile);
+      }
+
+      await assertRegistrationUser();
+
+      if (cloudBroker) {
+        await upsertBrokerAccount({
+          brokerId: resolveCanonicalBrokerId(
+            selectedBroker.code
+          ),
+          brokerName: selectedBroker.name,
+          clientNumber,
+          cloudBrokerId: cloudBroker.id,
+          cdsNumber: cloudBroker.cdsNumber,
+          nickname: selectedBroker.name,
+          defaultBroker: true,
+          status: "ACTIVE",
+          connectionMode: "MANUAL_PROFILE",
+          apiMode: "PENDING_BROKER_API"
+        });
+      }
+
+      await assertRegistrationUser();
+        await userSetItem(
+        "brokerProfiles",
+        JSON.stringify(profiles)
+      );
+
+      await assertRegistrationUser();
+        await userSetItem(
+        "brokerProfile",
+        JSON.stringify(baseProfile)
+      );
+
+      if (isPractice) {
+        await assertRegistrationUser();
+        await userSetItem(
+          "defaultBrokerProfile",
+          JSON.stringify(baseProfile)
+        );
+      }
+
+      await assertRegistrationUser();
+        await userSetItem("brokerProfileSkipped", "false");
+
+      if (cloudBroker) {
+        await assertRegistrationUser();
+        await userSetItem(
+          "cloudBrokerProfile",
+          JSON.stringify(cloudBroker)
+        );
+      }
+
+      await assertRegistrationUser();
+
+      setStatus(
+        isPractice
+          ? "GateCEP Practice profile saved."
+          : "Broker registration confirmed and profile saved."
+      );
+
+      confirmedRegistrationRef.current = null;
       return true;
+
     } catch (error) {
-      setStatus(`Save failed: ${error.message}`);
-      Alert.alert("Save failed", error.message);
+      setStatus(
+        registrationConfirmed
+          ? `Broker registration confirmed, but local synchronization is incomplete: ${error.message}`
+          : `Save failed: ${error.message}`
+      );
+
+      Alert.alert(
+        registrationConfirmed
+          ? "Local synchronization incomplete"
+          : "Save failed",
+        registrationConfirmed
+          ? `${error.message} Retry Save to complete local synchronization.`
+          : error.message
+      );
+
       return false;
+
+    } finally {
+      saveInProgressRef.current = false;
+      setSaving(false);
     }
   }
 
@@ -237,11 +462,11 @@ await userSetItem(
         </View>
       ) : null}
 
-      <Pressable style={styles.primaryButton} onPress={saveAndContinue}>
+      <Pressable style={styles.primaryButton} onPress={saveAndContinue} disabled={saving}>
         <Text style={styles.primaryText}>Save and Continue to Upload</Text>
       </Pressable>
 
-      <Pressable style={styles.secondaryButton} onPress={saveProfile}>
+      <Pressable style={styles.secondaryButton} onPress={saveProfile} disabled={saving}>
         <Text style={styles.secondaryText}>Save Broker Profile Only</Text>
       </Pressable>
 

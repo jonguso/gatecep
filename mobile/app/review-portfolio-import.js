@@ -24,7 +24,7 @@ import {
   userGetItem,
   userSetItem,
   userRemoveItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 import { getCurrentSession } from "../src/auth/authStore";
 import {
   refreshCanonicalRealPortfolioSnapshot

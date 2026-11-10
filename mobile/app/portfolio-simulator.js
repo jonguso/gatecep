@@ -13,7 +13,7 @@ import { router } from "expo-router";
 import {
   userGetItem,
   userSetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 
 const scenarios = [
   { key: "market_drop", title: "Market Drops 10%", growthRate: -10, monthly: 0 },

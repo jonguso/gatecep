@@ -1,5 +1,5 @@
 import { router, useFocusEffect } from "expo-router";
-import { userGetItem } from "../../src/auth/userStorage";
+import { userGetItem } from "../../src/services/auth/userStorage";
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import {
   Platform,

@@ -1,6 +1,6 @@
 import { API_URL } from "../../../config/apiConfig";
 import { getStoredAccessToken } from "../../auth/storage/authStorage";
-import { userGetItem } from "../../../auth/userStorage";
+import { userGetItem } from "../../../services/auth/userStorage";
 
 async function loadLocalBrokerFallback() {
   const [defaultRaw, legacyRaw] = await Promise.all([

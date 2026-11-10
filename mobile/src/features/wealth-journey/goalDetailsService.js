@@ -1,6 +1,6 @@
 import {
   userSetItem
-} from "../../auth/userStorage";
+} from "../../services/auth/userStorage";
 
 import {
   loadInvestorContext

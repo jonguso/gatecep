@@ -1,69 +1,40 @@
-import React, { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import React, { useEffect } from "react";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 
-import { upsertBrokerAccount } from "../src/brokers/brokerAccountStore";
-
+/*
+ * POSTPROD-MOBILE-008A-R6
+ *
+ * Compatibility route only.
+ * Real broker registration is server-first through /broker-profile.
+ * This screen must never create a local broker account.
+ */
 export default function LinkBrokerAccount() {
-  const [brokerId, setBrokerId] = useState("AIB");
-  const [clientNumber, setClientNumber] = useState("");
-  const [nickname, setNickname] = useState("");
-
-  async function save() {
-    await upsertBrokerAccount({
-      brokerId,
-      clientNumber,
-      nickname,
-      defaultBroker: true
-    });
-
-    Alert.alert("Broker Linked", "Broker account saved.");
-    router.replace("/broker-accounts");
-  }
+  useEffect(() => {
+    router.replace("/broker-profile");
+  }, []);
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>Link Broker Account</Text>
-      <Text style={styles.subtitle}>
-        Add your broker client number. CDS is user-level and not used as the broker account key.
+    <View style={styles.container}>
+      <ActivityIndicator size="large" color="#67e8f9" />
+      <Text style={styles.message}>
+        Opening secure broker registration...
       </Text>
-
-      <Text style={styles.label}>Broker ID</Text>
-      <TextInput value={brokerId} onChangeText={setBrokerId} style={styles.input} />
-
-      <Text style={styles.label}>Client Number</Text>
-      <TextInput value={clientNumber} onChangeText={setClientNumber} style={styles.input} />
-
-      <Text style={styles.label}>Nickname</Text>
-      <TextInput value={nickname} onChangeText={setNickname} style={styles.input} />
-
-      <Pressable style={styles.primary} onPress={save}>
-        <Text style={styles.primaryText}>Save Broker Account</Text>
-      </Pressable>
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#020617" },
-  content: { /* PC-030M20AV3Y RESPONSIVE CALIBRATION */ width: "100%", maxWidth: 960, alignSelf: "center", padding: 22, paddingTop: 70, paddingBottom: 128 },
-  title: { color: "white", fontSize: 32, fontWeight: "900" },
-  subtitle: { color: "#94a3b8", marginTop: 10, lineHeight: 22 },
-  label: { color: "#94a3b8", marginTop: 18 },
-  input: {
-    marginTop: 8,
-    backgroundColor: "#0f172a",
-    borderColor: "#1e293b",
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 14,
-    color: "white"
+  container: {
+    flex: 1,
+    backgroundColor: "#020617",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24
   },
-  primary: {
-    marginTop: 24,
-    backgroundColor: "#9333ea",
-    padding: 18,
-    borderRadius: 18
-  },
-  primaryText: { color: "white", textAlign: "center", fontWeight: "900" }
+  message: {
+    color: "#cbd5e1",
+    marginTop: 16,
+    textAlign: "center"
+  }
 });

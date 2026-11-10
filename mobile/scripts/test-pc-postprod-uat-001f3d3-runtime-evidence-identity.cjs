@@ -33,7 +33,7 @@ const uploadSource = fs.readFileSync(uploadPath, "latin1");
 // ------------------------------------------------------------
 
 let executableIdentitySource = identitySource.replace(
-  /import\s*\{[\s\S]*?\}\s*from\s*["']\.\.\/\.\.\/auth\/userStorage(?:\.js)?["'];?/,
+  /import\s*\{[\s\S]*?\}\s*from\s*["']\.\.\/\.\.\/services\/auth\/userStorage(?:\.js)?["'];?/,
   ""
 );
 
@@ -239,7 +239,7 @@ const validatePos = uploadSource.indexOf(
 );
 
 const partitionPos = uploadSource.indexOf(
-  "partitionBrokerExecutionEvidence(transactions);",
+  "partitionHistoricalBrokerExecutionEvidence(",
   validatePos
 );
 

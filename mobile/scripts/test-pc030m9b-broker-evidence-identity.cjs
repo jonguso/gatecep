@@ -16,7 +16,7 @@ vm.runInNewContext(compiled, {
   module: moduleBox,
   exports: moduleBox.exports,
   require(request) {
-    if (request === "../../auth/userStorage") return { userGetItem: async () => null };
+    if (request === "../../services/auth/userStorage") return { userGetItem: async () => null };
     if (request.includes("@babel/runtime")) return require(request);
     throw new Error(`Unexpected dependency: ${request}`);
   }

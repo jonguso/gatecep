@@ -20,7 +20,7 @@ import {
 import { router, useLocalSearchParams } from "expo-router";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
-import { userSetItem } from "../src/auth/userStorage";
+import { userSetItem } from "../src/services/auth/userStorage";
 import {
   loadBrokerAccounts
 } from "../src/services/brokers/brokerAccountStore";

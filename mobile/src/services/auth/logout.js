@@ -1,30 +1,27 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+/*
+ * GateCEP legacy logout compatibility exports.
+ *
+ * C78CH-R8B4
+ *
+ * Authentication transitions must pass through
+ * AuthContext's trusted Practice authentication bridge.
+ *
+ * These legacy entry points intentionally fail closed.
+ *
+ * Never clear owner-bound Practice or real broker data
+ * through a broad storage-prefix deletion.
+ */
+
+function requireAuthoritativeLogout() {
+  throw new Error(
+    "AUTH_CONTEXT_LOGOUT_REQUIRED"
+  );
+}
 
 export async function logout() {
-  await AsyncStorage.multiRemove([
-    "gatecepAuth",
-    "gatecepSession",
-    "gatecepCurrentUserId",
-    "gatecepIsLoggedIn"
-  ]);
+  requireAuthoritativeLogout();
 }
 
 export async function logoutAndClearDemoData() {
-  const userId = await AsyncStorage.getItem(
-    "gatecepCurrentUserId"
-  );
-
-  if (userId) {
-    const keys = await AsyncStorage.getAllKeys();
-
-    const userKeys = keys.filter((key) =>
-      key.startsWith(`gatecep:${userId}:`)
-    );
-
-    if (userKeys.length) {
-      await AsyncStorage.multiRemove(userKeys);
-    }
-  }
-
-  await logout();
+  requireAuthoritativeLogout();
 }

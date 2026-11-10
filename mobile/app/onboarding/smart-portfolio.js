@@ -16,7 +16,7 @@ import useMarketData from "../../src/services/markets/useMarketData";
 import {
   userGetItem,
   userSetItem
-} from "../../src/auth/userStorage";
+} from "../../src/services/auth/userStorage";
 
 const STARTER_AMOUNT = 25000;
 

@@ -19,7 +19,7 @@ import {
 import {
   userGetItem,
   userSetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 import {
   createBasketExecution,
   loadBasketExecution

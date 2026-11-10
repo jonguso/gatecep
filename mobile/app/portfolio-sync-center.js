@@ -5,7 +5,7 @@ import { Modal, Pressable, StyleSheet, Text, View,
 import { router, useFocusEffect } from "expo-router";
 
 import { getUserBrokers } from "../src/features/brokers/api/userBrokerApi";
-import { userGetItem, userSetItem, userRemoveItem } from "../src/auth/userStorage";
+import { userGetItem, userSetItem, userRemoveItem } from "../src/services/auth/userStorage";
 import { loadUnifiedPortfolio } from "../src/portfolio/unifiedPortfolioApi";
 import { loadBrokerAccountEvidence } from "../src/features/broker-sync/brokerAccountEvidenceStore";
 import { adoptVerifiedBrokerSnapshot, loadAuthoritativeBrokerSnapshotPreview } from "../src/features/broker-sync/brokerAuthoritativeSnapshotService";

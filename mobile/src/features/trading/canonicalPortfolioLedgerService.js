@@ -134,7 +134,7 @@ export function deriveTradeCashEvents(transactions = []) {
 
 export async function rebuildCanonicalPortfolioLedger() {
   const [{ userGetItem, userSetItem }, { loadUnifiedPortfolio }] = await Promise.all([
-    import("../../auth/userStorage.js"),
+    import("../../services/auth/userStorage.js"),
     import("../../services/portfolio/unifiedPortfolioApi.js")
   ]);
   const [txRaw, cashEventsRaw, cashRaw, portfolio] = await Promise.all([

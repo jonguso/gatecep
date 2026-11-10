@@ -18,7 +18,7 @@ import {
   requireSafeImportRows,
   safeWorkbookReadOptions
 } from "../src/security/importFileSecurity";
-import { userGetItem, userSetItem } from "../src/auth/userStorage";
+import { userGetItem, userSetItem } from "../src/services/auth/userStorage";
 import { ContainedPanel } from "../src/components/mobile/MobileUI";
 import { extractBrokerPdf } from "../src/services/brokers/brokerPdfExtractionApi";
 

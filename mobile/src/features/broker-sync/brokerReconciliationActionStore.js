@@ -1,7 +1,7 @@
 import {
   userGetItem,
   userSetItem
-} from "../../auth/userStorage";
+} from "../../services/auth/userStorage";
 
 const ACTIONS_KEY =
   "practiceBrokerReconciliationActions";

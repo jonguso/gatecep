@@ -11,7 +11,7 @@ import { router, useFocusEffect } from "expo-router";
 import {
   userGetItem,
   userSetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 
 export default function RecommendationHistory() {
   const [history, setHistory] = useState([]);

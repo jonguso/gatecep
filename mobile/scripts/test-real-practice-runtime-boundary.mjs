@@ -45,17 +45,45 @@ const storage = sourceModule(
   "mock:storage"
 );
 
+const marketQuotes = sourceModule(
+  `export async function loadCanonicalNseQuotes() {
+     return {};
+   }
+   export function overlayCanonicalNseQuotes(holdings = []) {
+     return {
+       holdings,
+       totalCount: holdings.length,
+       updatedCount: 0
+     };
+   }`,
+  "mock:marketQuotes"
+);
+
+const enginePath = new URL(
+  "../src/shared/portfolio/engine.js",
+  import.meta.url
+);
+
+const portfolioEngine = sourceModule(
+  await readFile(enginePath, "utf8"),
+  enginePath.href
+);
+
 context.__state = state;
 
 await service.link(async (specifier) => {
   if (specifier === "../../config/apiConfig") return config;
   if (specifier === "../../features/auth/storage/authStorage") return auth;
   if (specifier === "../auth/userStorage") return storage;
+  if (specifier === "../markets/canonicalNseQuoteService") return marketQuotes;
+  if (specifier === "../../shared/portfolio/engine") return portfolioEngine;
   throw new Error(`Unexpected dependency: ${specifier}`);
 });
 await config.evaluate();
 await auth.evaluate();
 await storage.evaluate();
+await marketQuotes.evaluate();
+await portfolioEngine.evaluate();
 await service.evaluate();
 
 await assert.rejects(

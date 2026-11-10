@@ -11,7 +11,7 @@ import { router } from "expo-router";
 import {
   userGetItem,
   userSetItem
-} from "../../src/auth/userStorage";
+} from "../../src/services/auth/userStorage";
 import { addUserBroker } from "../../src/features/brokers/api/userBrokerApi";
 
 export default function ConnectBroker() {
@@ -23,27 +23,18 @@ export default function ConnectBroker() {
 
   async function connect() {
     try {
-      const raw = await userGetItem("brokerProfile");
-      const saved = raw ? JSON.parse(raw) : {};
+      /*
+       * Registration is handled by Broker Profile.
+       * Never infer cloud registration from a local profile.
+       */
+      setStatus("Opening broker registration...");
 
-      const broker = saved.broker || saved.brokerName || "GATECEP-DEMO";
-
-      const result = await addUserBroker({
-        broker,
-        brokerName: saved.brokerName || broker,
-        clientNumber: saved.clientNumber || "",
-        cdsNumber: saved.cdsNumber || "",
-        email: saved.brokerEmail || ""
-      });
-
-      await userSetItem("cloudBrokerProfile", JSON.stringify(result));
-      await userSetItem("brokerProfileSkipped", "false");
-
-      setStatus("Broker connected.");
-      router.replace("/onboarding/upload-portfolio");
-    } catch (error) {
-      Alert.alert("Broker Connect Failed", error.message);
       router.replace("/broker-profile");
+    } catch (error) {
+      Alert.alert(
+        "Broker Registration",
+        error.message
+      );
     }
   }
 

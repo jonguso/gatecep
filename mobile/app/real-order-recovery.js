@@ -10,7 +10,7 @@ import { router, useFocusEffect } from "expo-router";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
 import { loadBasketExecution } from "../src/trade/basketExecutionStore";
-import { userGetItem } from "../src/auth/userStorage";
+import { userGetItem } from "../src/services/auth/userStorage";
 import { buildVerifiedEvidenceMatchAudit } from "../src/features/broker-sync/realOrderExecutionEvidenceReconciliationService";
 import { buildBrokerAccountKey } from "../src/features/broker-sync/brokerEvidenceIdentityService";
 import { loadBrokerAccounts } from "../src/services/brokers/brokerAccountStore";

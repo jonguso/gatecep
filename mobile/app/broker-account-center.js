@@ -13,11 +13,10 @@ import {
   userGetItem,
   userSetItem,
   userRemoveItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 
 import {
-  getUserBrokers,
-  addUserBroker
+  getUserBrokers
 } from "../src/features/brokers/api/userBrokerApi";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
@@ -52,28 +51,35 @@ setBroker(brokerList.length ? brokerList[0] : null);
   );
 }
 
-  async function connectBroker(item) {
-  try {
-    const broker = await addUserBroker({
-  broker: item.code,
-  brokerName: item.name,
-  clientNumber: "",
-  cdsNumber: ""
-});
+  function connectBroker(item) {
+    const selectedBroker = String(
+      item?.code || ""
+    ).trim();
 
-    setBroker(broker);
+    const practiceCodes = [
+      "GATECEP-DEMO",
+      "GATECEP_PRACTICE",
+      "GATECEP PRACTICE"
+    ];
 
-    Alert.alert(
-      "Broker Added",
-      `${item.name} added successfully`
-    );
-  } catch (error) {
-    Alert.alert(
-      "Unable to add broker",
-      error.message
-    );
+    if (practiceCodes.includes(selectedBroker.toUpperCase())) {
+      Alert.alert(
+        "GateCEP Practice",
+        "Practice trading is managed separately from real broker registration."
+      );
+      return;
+    }
+
+    if (!selectedBroker) {
+      Alert.alert(
+        "Broker selection required",
+        "Choose a supported broker before continuing."
+      );
+      return;
+    }
+
+    router.push("/broker-profile");
   }
-}
 
   async function disconnectBroker() {
     await userRemoveItem("brokerProfile");

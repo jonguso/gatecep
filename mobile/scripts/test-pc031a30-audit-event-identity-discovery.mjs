@@ -147,7 +147,7 @@ console.log(
   `INFO: generated IDs equal = ${first.id === second.id}`
 );
 
-assert.equal(
+assert.notEqual(
   first.id,
   second.id
 );
@@ -179,7 +179,7 @@ assert.equal(
   );
 
   console.log(
-    "PASS: duplicate generated IDs do not merge normal REAL lifecycles when stronger order identity exists."
+    "PASS: independent REAL order events retain distinct audit IDs and order identities."
   );
 }
 
@@ -207,7 +207,7 @@ const fallbackTwo =
     status: "INFO"
   });
 
-assert.equal(
+assert.notEqual(
   fallbackOne.id,
   fallbackTwo.id
 );
@@ -230,7 +230,7 @@ assert.equal(
   );
 
   console.log(
-    "INFO: duplicate fallback IDs currently cause the two identifier-poor REAL events to share one retention lifecycle key."
+    "PASS: identifier-poor REAL events retain distinct fallback audit identities."
   );
 }
 
@@ -266,15 +266,15 @@ assert.equal(
 
   assert.equal(
     uniqueIds.size,
-    1
+    2
   );
 
   console.log(
-    "CONFIRMED CHARACTERISTIC: two legitimate stored audit events can have the same event.id when timestamp and random suffix collide."
+    "PASS: stored audit event IDs remain unique despite identical timestamp and random sources."
   );
 
   console.log(
-    "INFO: execution-audit UI would therefore receive duplicate React keys for these two records."
+    "PASS: execution-audit UI receives distinct React keys for these two records."
   );
 }
 

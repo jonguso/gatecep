@@ -14,12 +14,12 @@ export async function getUserCashBalances(userId, options = {}) {
   const broker = String(options?.broker || "ALL").trim().toUpperCase();
   const params = [userId];
   let scope = `
-    AND COALESCE(broker, '') NOT IN ('GATECEP-DEMO', 'PRACTICE')
+    AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
     AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'`;
 
   if (broker !== "ALL") {
     params.push(broker);
-    scope = `AND UPPER(COALESCE(broker, '')) = $${params.length}`;
+    scope += ` AND UPPER(COALESCE(broker, '')) = \$${params.length}`;
   }
 
   const result = await pool.query(

@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 
-import { userGetItem, userSetItem } from "../src/auth/userStorage";
+import { userGetItem, userSetItem } from "../src/services/auth/userStorage";
 import useMarketData from "../src/services/markets/useMarketData";
 
 const WATCHLIST_KEY = "marketWatchlist";

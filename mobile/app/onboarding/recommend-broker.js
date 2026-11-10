@@ -9,7 +9,7 @@ import { router } from "expo-router";
 import {
   userGetItem,
   userSetItem
-} from "../../src/auth/userStorage";
+} from "../../src/services/auth/userStorage";
 
 const brokers = [
   {

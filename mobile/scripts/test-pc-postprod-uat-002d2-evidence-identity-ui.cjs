@@ -27,7 +27,7 @@ const centerSource = fs.readFileSync(centerPath, "latin1");
 const uploadSource = fs.readFileSync(uploadPath, "latin1");
 
 let executable = identitySource.replace(
-  /import\s*\{[\s\S]*?\}\s*from\s*["']\.\.\/\.\.\/auth\/userStorage(?:\.js)?["'];?/,
+  /import\s*\{[\s\S]*?\}\s*from\s*["']\.\.\/\.\.\/services\/auth\/userStorage(?:\.js)?["'];?/,
   ""
 );
 

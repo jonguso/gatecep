@@ -357,7 +357,7 @@ export function buildHistoricalOwnershipChain(statements = []) {
 }
 
 export async function saveMonthlyPositionStatement(statement) {
-  const { userGetItem, userSetItem } = await import("../../auth/userStorage.js");
+  const { userGetItem, userSetItem } = await import("../../services/auth/userStorage.js");
   const existing = parseArray(await userGetItem("cdscMonthlyPositionStatements"));
   const key = periodKey(statement);
   const samePeriod = existing.find(item => periodKey(item) === key && text(item.accountNumber) === text(statement.accountNumber));
@@ -384,7 +384,7 @@ export async function saveMonthlyPositionStatements(statements = []) {
 }
 
 export async function loadMonthlyPositionRegister() {
-  const { userGetItem } = await import("../../auth/userStorage.js");
+  const { userGetItem } = await import("../../services/auth/userStorage.js");
   const register=buildMonthlyPositionRegister(await userGetItem("cdscMonthlyPositionStatements"));
   return {...register,ownershipChain:buildHistoricalOwnershipChain(register.statements)};
 }

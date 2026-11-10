@@ -1,4 +1,4 @@
-import { userGetItem, userSetItem } from "../../auth/userStorage";
+import { userGetItem, userSetItem } from "../../services/auth/userStorage";
 
 const JOURNAL_KEY = "practiceDecisionJournal";
 

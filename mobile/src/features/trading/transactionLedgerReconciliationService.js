@@ -191,7 +191,7 @@ export function buildTransactionLedgerReconciliation({ verified = [], unverified
 
 export async function loadTransactionLedgerReconciliation() {
   const [{ userGetItem }, { loadUnifiedPortfolioRuntime }] = await Promise.all([
-    import("../../auth/userStorage.js"),
+    import("../../services/auth/userStorage.js"),
     import("../../portfolio/unifiedPortfolioApi.js")
   ]);
   const [verifiedRaw, unverifiedRaw, monthlyPositionStatementsRaw, portfolio] = await Promise.all([

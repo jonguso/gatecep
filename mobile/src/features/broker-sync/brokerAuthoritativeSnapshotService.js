@@ -1,5 +1,5 @@
 import { getCurrentSession } from "../../auth/authStore";
-import { userGetItem, userSetItem } from "../../auth/userStorage";
+import { userGetItem, userSetItem } from "../../services/auth/userStorage";
 import { getStoredAccessToken } from "../auth/storage/authStorage";
 import { loadPortfolio, savePortfolio } from "../../services/portfolio/portfolioStore";
 import { replaceAuthoritativeBrokerPortfolio } from "../../services/portfolio/uploadPortfolioApi";

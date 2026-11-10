@@ -10,7 +10,7 @@ import {
 } from "react-native";
 
 import { loadPortfolio } from "../src/portfolio/portfolioStore";
-import { userGetItem } from "../src/auth/userStorage";
+import { userGetItem } from "../src/services/auth/userStorage";
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL ||

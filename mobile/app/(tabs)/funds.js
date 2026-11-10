@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Platform,
@@ -22,13 +22,25 @@ import {
 import {
   userGetItem,
   userSetItem
-} from "../../src/auth/userStorage";
+} from "../../src/services/auth/userStorage";
 
 import {
   loadInvestorContext,
   savePracticePortfolio
 } from "../../src/features/investor/investorContextStore";
 import { getCurrentSession } from "../../src/auth/authStore";
+import {
+  recoverPendingPracticeFunding,
+  submitPracticeFundingWithRecovery,
+  retryPendingPracticeFunding
+} from "../../src/features/investor/practiceFundingRecoveryCoordinator";
+import {
+  getPracticeAdmissionRuntimeStatus
+} from "../../src/features/investor/practiceAdmissionRuntime";
+import {
+  useAuth
+} from "../../src/features/auth/context/AuthContext";
+
 import { API_URL } from "../../src/config/apiConfig";
 import { extractBrokerPdf } from "../../src/services/brokers/brokerPdfExtractionApi";
 import { getStoredAccessToken } from "../../src/features/auth/storage/authStorage";
@@ -59,6 +71,21 @@ import { rebuildCanonicalPortfolioLedger } from "../../src/features/trading/cano
 // PC-030M20AV3J RESPONSIVE CALIBRATION
 export default function Funds() {
   const params = useLocalSearchParams();
+
+  const {
+    user: authenticatedUser,
+    loading: authLoading,
+    isAuthenticated
+  } = useAuth();
+
+  const authenticatedOwner =
+    !authLoading && isAuthenticated
+      ? String(
+          authenticatedUser?.id ||
+          authenticatedUser?.userId ||
+          ""
+        ).trim().toLowerCase()
+      : "";
   const requestedBrokerAccountKey =
     String(params?.brokerAccountKey || "").trim().toUpperCase() || null;
 
@@ -78,7 +105,14 @@ export default function Funds() {
   const [practiceAvailableCash, setPracticeAvailableCash] =
     useState(0);
   const [practiceLoading, setPracticeLoading] =
+    useState(practiceMode);
+  const [practiceRecoveryReady, setPracticeRecoveryReady] =
     useState(false);
+  const [pendingPracticeFunding, setPendingPracticeFunding] =
+    useState(null);
+  const practiceFundingLock = useRef(false);
+  const practiceRequestEpoch = useRef(0);
+  const practiceMounted = useRef(false);
 
   // PC-032G4B1C7E2E
   //
@@ -98,9 +132,23 @@ export default function Funds() {
   const [connectedRealBroker, setConnectedRealBroker] = useState(false);
 
   useEffect(() => {
+    practiceMounted.current = true;
+
     if (practiceMode) {
       setConnectedRealBroker(false);
-      loadPracticeFunds();
+      setPracticeRecoveryReady(false);
+      setPendingPracticeFunding(null);
+      setPracticeAvailableCash(0);
+
+      if (
+        authenticatedOwner &&
+        !authLoading &&
+        isAuthenticated
+      ) {
+        loadPracticeFunds(authenticatedOwner);
+      } else {
+        setPracticeLoading(false);
+      }
 
       /*
        * Practice funding amount passed from an investor-facing
@@ -122,53 +170,103 @@ export default function Funds() {
         );
       }
 
-      return;
+      return () => {
+        practiceMounted.current = false;
+        practiceRequestEpoch.current += 1;
+        practiceFundingLock.current = false;
+      };
     }
 
     loadBrokerAccounts()
       .then((accounts) => setConnectedRealBroker(hasConnectedRealBrokerAccount(accounts)))
       .catch(() => setConnectedRealBroker(false));
-  }, [practiceMode, params?.amount]);
+    return () => {
+      practiceMounted.current = false;
+      practiceRequestEpoch.current += 1;
+      practiceFundingLock.current = false;
+    };
+  }, [
+    practiceMode,
+    params?.amount,
+    authenticatedOwner,
+    authLoading,
+    isAuthenticated
+  ]);
 
-  async function loadPracticeFunds() {
+  async function loadPracticeFunds(expectedOwner) {
+    const requestEpoch =
+      ++practiceRequestEpoch.current;
+
+    const requestLock = Symbol("practice-funding-load");
+    practiceFundingLock.current = requestLock;
+
+    const isCurrent = () => {
+      const admission =
+        getPracticeAdmissionRuntimeStatus();
+
+      return (
+        practiceMounted.current &&
+        practiceRequestEpoch.current === requestEpoch &&
+        practiceFundingLock.current === requestLock &&
+        admission.state === "ACTIVE" &&
+        admission.activeOwner === expectedOwner &&
+        !admission.transitioning &&
+        admission.pendingAuthIntents === 0
+      );
+    };
+
+    setPracticeRecoveryReady(false);
+
     try {
       setPracticeLoading(true);
 
-      const context =
-        await loadInvestorContext();
-
-      const practice =
-        context?.practicePortfolio;
+      const admission =
+        getPracticeAdmissionRuntimeStatus();
 
       if (
-        !practice ||
-        practice?.status !== "ACTIVE"
+        admission.state !== "ACTIVE" ||
+        admission.activeOwner !== expectedOwner ||
+        admission.transitioning ||
+        admission.pendingAuthIntents > 0
       ) {
-        setPracticeAvailableCash(0);
-        return;
+        throw new Error(
+          "Practice funding requires a verified active session."
+        );
       }
 
-      setPracticeAvailableCash(
-        Math.max(
-          0,
-          Number(
-            practice?.availableCash ||
-            0
-          )
-        )
+      const result =
+        await recoverPendingPracticeFunding(expectedOwner);
+
+      if (!isCurrent()) return;
+
+      setPracticeAvailableCash(result.availableCash);
+      setPendingPracticeFunding(
+        result.pending ? result.intent : null
       );
+      setPracticeRecoveryReady(!result.pending);
+      setPracticeFundingFeedback(null);
     } catch (error) {
-      console.error(
-        "Unable to load Practice funds:",
-        error
-      );
+      if (!isCurrent()) return;
 
       setPracticeAvailableCash(0);
+
+      showPracticeFundingFeedback({
+        title: "Practice Funding Unavailable",
+        message:
+          error?.message ||
+          "Unable to verify Practice funding history."
+      });
     } finally {
-      setPracticeLoading(false);
+      if (
+        practiceMounted.current &&
+        practiceRequestEpoch.current === requestEpoch &&
+        practiceFundingLock.current === requestLock
+      ) {
+        practiceFundingLock.current = false;
+        setPracticeLoading(false);
+      }
     }
   }
-
   async function pickStatementFile() {
     try {
       setStatus("Selecting statement file...");
@@ -396,265 +494,280 @@ export default function Funds() {
     return false;
   }
 
-  async function updatePracticeFunds(
-    transactionType
+  function isCurrentPracticeFundingRequest(
+    expectedOwner,
+    requestEpoch,
+    requestLock
   ) {
+    const admission = getPracticeAdmissionRuntimeStatus();
+
+    return (
+      practiceMounted.current &&
+      practiceRequestEpoch.current === requestEpoch &&
+      practiceFundingLock.current === requestLock &&
+      admission.state === "ACTIVE" &&
+      admission.activeOwner === expectedOwner &&
+      !admission.transitioning &&
+      admission.pendingAuthIntents === 0
+    );
+  }
+
+  async function updatePracticeFunds(transactionType) {
+    if (
+      practiceLoading ||
+      practiceFundingLock.current ||
+      !practiceRecoveryReady ||
+      pendingPracticeFunding
+    ) {
+      return;
+    }
+
+    const expectedOwner = authenticatedOwner;
+    const requestEpoch = ++practiceRequestEpoch.current;
+    const requestLock = Symbol("practice-funding-submit");
+    practiceFundingLock.current = requestLock;
+
+    const isCurrent = () =>
+      isCurrentPracticeFundingRequest(
+        expectedOwner,
+        requestEpoch,
+        requestLock
+      );
+
     try {
       setPracticeFundingFeedback(null);
 
-      const amount =
-        cleanNumber(cash);
+      const amount = cleanNumber(cash);
+      const cents = Math.round(amount * 100);
 
       if (
         !Number.isFinite(amount) ||
-        amount <= 0
-      ) {
-        const title = "Invalid Amount";
-        const message =
-          "Enter a Practice funding amount greater than zero.";
-
-        if (
-          !showPracticeFundingFeedback({
-            title,
-            message
-          })
-        ) {
-          Alert.alert(title, message);
-        }
-
-        return;
-      }
-
-      setPracticeLoading(true);
-
-      const context =
-        await loadInvestorContext();
-
-      const practice =
-        context?.practicePortfolio;
-
-      if (
-        !practice ||
-        practice?.status !== "ACTIVE"
-      ) {
-        const title =
-          "Practice Portfolio Required";
-        const message =
-          "Create your Practice Portfolio before adding or withdrawing Practice funds.";
-
-        if (
-          !showPracticeFundingFeedback({
-            title,
-            message,
-            requiresPortfolio: true
-          })
-        ) {
-          Alert.alert(title, message);
-        }
-
-        return;
-      }
-
-      const currentCash =
-        Math.max(
-          0,
-          Number(
-            practice?.availableCash ||
-            0
-          )
-        );
-
-      const normalizedType =
-        String(
-          transactionType ||
-          ""
-        ).toUpperCase();
-
-      if (
-        normalizedType !==
-          "PRACTICE_DEPOSIT" &&
-        normalizedType !==
-          "PRACTICE_WITHDRAWAL"
+        amount <= 0 ||
+        !Number.isSafeInteger(cents) ||
+        Math.abs(amount * 100 - cents) > 1e-7
       ) {
         throw new Error(
-          "Unsupported Practice funding transaction."
+          "Enter a positive Practice amount with no more than two decimals."
         );
       }
 
-      if (
-        normalizedType ===
-          "PRACTICE_WITHDRAWAL" &&
-        amount > currentCash
-      ) {
-        const title =
-          "Insufficient Practice Cash";
-        const message =
-          `Available Practice cash is KES ${money(currentCash)}.`;
+      if (!isCurrent()) return;
 
-        if (
-          !showPracticeFundingFeedback({
-            title,
-            message
-          })
-        ) {
-          Alert.alert(title, message);
-        }
+      setPracticeLoading(true);
+      setPracticeRecoveryReady(false);
 
-        return;
-      }
+      const recovery =
+        await recoverPendingPracticeFunding(expectedOwner);
 
-      const nextCash =
-        normalizedType ===
-          "PRACTICE_DEPOSIT"
-          ? currentCash + amount
-          : currentCash - amount;
+      if (!isCurrent()) return;
 
-      const now =
-        new Date().toISOString();
+      setPracticeAvailableCash(recovery.availableCash);
 
-      const event = {
-        id:
-          `practice-funding-${Date.now()}`,
-
-        type:
-          normalizedType,
-
-        amount:
-          Number(
-            amount.toFixed(2)
-          ),
-
-        previousAvailableCash:
-          Number(
-            currentCash.toFixed(2)
-          ),
-
-        availableCashAfter:
-          Number(
-            nextCash.toFixed(2)
-          ),
-
-        source:
-          "GATECEP_PRACTICE_FUNDS",
-
-        isPractice:
-          true,
-
-        affectsRealCash:
-          false,
-
-        createdAt:
-          now
-      };
-
-      const historyRaw =
-        await userGetItem(
-          "practiceFundingEvents"
+      if (recovery.pending) {
+        setPendingPracticeFunding(recovery.intent);
+        throw new Error(
+          "A pending Practice operation must be retried before new funding."
         );
-
-      let history = [];
-
-      if (historyRaw) {
-        try {
-          const parsed =
-            JSON.parse(historyRaw);
-
-          history =
-            Array.isArray(parsed)
-              ? parsed
-              : [];
-        } catch {
-          history = [];
-        }
       }
 
-      /*
-       * Practice cash mutation is canonical only inside
-       * practicePortfolio.availableCash.
-       *
-       * Do not write userStorage["availableCash"].
-       * Do not call /user-cash.
-       * Do not rebuild the REAL ledger.
-       * Do not refresh a REAL portfolio snapshot.
-       */
-      await savePracticePortfolio({
-        ...practice,
+      const type =
+        String(transactionType || "").toUpperCase();
 
-        availableCash:
-          Number(
-            nextCash.toFixed(2)
-          ),
+      const operationId =
+        "fund_" +
+        Date.now().toString(36) +
+        "_" +
+        Math.random().toString(36).slice(2, 14);
 
-        lastActivityType:
-          normalizedType,
+      const result =
+        await submitPracticeFundingWithRecovery({
+          owner: expectedOwner,
+          operationId,
+          type,
+          amount: cents / 100
+        });
 
-        lastPracticeFundingAt:
-          now
-      });
+      if (!isCurrent()) return;
 
-      await userSetItem(
-        "practiceFundingEvents",
-        JSON.stringify([
-          event,
-          ...history
-        ])
-      );
+      if (result.verified !== true) {
+        throw new Error(
+          "Practice funding completion was not verified."
+        );
+      }
 
-      setPracticeAvailableCash(
-        Number(
-          nextCash.toFixed(2)
-        )
-      );
-
+      setPracticeAvailableCash(result.availableCash);
+      setPendingPracticeFunding(null);
+      setPracticeRecoveryReady(true);
       setCash("");
 
-      const successTitle =
-        normalizedType ===
-          "PRACTICE_DEPOSIT"
-          ? "Practice Deposit Complete"
-          : "Practice Withdrawal Complete";
+      const deposited = type === "PRACTICE_DEPOSIT";
+      const title = deposited
+        ? "Practice Deposit Complete"
+        : "Practice Withdrawal Complete";
 
-      const successMessage =
-        `${
-          normalizedType ===
-            "PRACTICE_DEPOSIT"
-            ? "Deposited"
-            : "Withdrew"
-        } KES ${money(amount)}. Available Practice cash is now KES ${money(nextCash)}. No real money was moved.`;
+      const message =
+        `${deposited ? "Deposited" : "Withdrew"} ` +
+        `KES ${money(amount)}. ` +
+        `Available Practice cash: KES ${money(result.availableCash)}. ` +
+        "No real money was moved.";
 
-      if (
-        !showPracticeFundingFeedback({
-          title: successTitle,
-          message: successMessage
-        })
-      ) {
-        Alert.alert(
-          successTitle,
-          successMessage
-        );
+      if (!showPracticeFundingFeedback({ title, message })) {
+        Alert.alert(title, message);
       }
     } catch (error) {
-      console.error(
-        "Practice funds update failed:",
-        error
-      );
+      if (!isCurrent()) return;
 
-      const title =
-        "Practice Funds Update Failed";
+      setPracticeRecoveryReady(false);
+
+      let inspectionFailed = false;
+
+      try {
+        const recovery =
+          await recoverPendingPracticeFunding(expectedOwner);
+
+        if (!isCurrent()) return;
+
+        setPracticeAvailableCash(recovery.availableCash);
+        setPendingPracticeFunding(
+          recovery.pending ? recovery.intent : null
+        );
+        setPracticeRecoveryReady(!recovery.pending);
+
+        if (recovery.recovered === true && !recovery.pending) {
+          setCash("");
+
+          const title = "Practice Funding Recovered";
+          const message =
+            "Practice funding was verified after a response error. " +
+            `Available Practice cash: KES ${money(recovery.availableCash)}. ` +
+            "No real money was moved.";
+
+          if (!showPracticeFundingFeedback({ title, message })) {
+            Alert.alert(title, message);
+          }
+
+          return;
+        }
+      } catch {
+        inspectionFailed = true;
+      }
+
+      if (!isCurrent()) return;
+
+      const title = "Practice Funds Update Failed";
       const message =
-        error?.message ||
-        "Unable to update Practice funds.";
+        (error?.message || "Unable to update Practice funds.") +
+        (inspectionFailed
+          ? " Recovery verification failed; new funding remains disabled."
+          : "");
 
-      if (
-        !showPracticeFundingFeedback({
-          title,
-          message
-        })
-      ) {
+      if (!showPracticeFundingFeedback({ title, message })) {
         Alert.alert(title, message);
       }
     } finally {
-      setPracticeLoading(false);
+      if (
+        practiceMounted.current &&
+        practiceRequestEpoch.current === requestEpoch &&
+        practiceFundingLock.current === requestLock
+      ) {
+        practiceFundingLock.current = false;
+        setPracticeLoading(false);
+      }
+    }
+  }
+
+  async function retryPracticeFunding() {
+    if (
+      practiceLoading ||
+      practiceFundingLock.current ||
+      !pendingPracticeFunding
+    ) {
+      return;
+    }
+
+    const expectedOwner = authenticatedOwner;
+    const requestEpoch = ++practiceRequestEpoch.current;
+    const requestLock = Symbol("practice-funding-retry");
+    practiceFundingLock.current = requestLock;
+
+    const isCurrent = () =>
+      isCurrentPracticeFundingRequest(
+        expectedOwner,
+        requestEpoch,
+        requestLock
+      );
+
+    try {
+      if (!isCurrent()) return;
+
+      setPracticeLoading(true);
+      setPracticeRecoveryReady(false);
+      setPracticeFundingFeedback(null);
+
+      const result =
+        await retryPendingPracticeFunding(expectedOwner);
+
+      if (!isCurrent()) return;
+
+      if (result.verified !== true) {
+        throw new Error(
+          "Practice funding retry completion was not verified."
+        );
+      }
+
+      setPracticeAvailableCash(result.availableCash);
+      setPendingPracticeFunding(null);
+      setPracticeRecoveryReady(true);
+      setCash("");
+
+      const title = "Practice Funding Recovered";
+      const message =
+        "Pending Practice funding was verified. " +
+        `Available Practice cash: KES ${money(result.availableCash)}. ` +
+        "No real money was moved.";
+
+      if (!showPracticeFundingFeedback({ title, message })) {
+        Alert.alert(title, message);
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+
+      setPracticeRecoveryReady(false);
+
+      try {
+        const recovery =
+          await recoverPendingPracticeFunding(expectedOwner);
+
+        if (!isCurrent()) return;
+
+        setPracticeAvailableCash(recovery.availableCash);
+        setPendingPracticeFunding(
+          recovery.pending ? recovery.intent : null
+        );
+        setPracticeRecoveryReady(!recovery.pending);
+      } catch {
+        // Keep new funding disabled until evidence can be verified.
+      }
+
+      if (!isCurrent()) return;
+
+      const title = "Practice Funding Recovery Failed";
+      const message =
+        error?.message ||
+        "Unable to recover pending Practice funding.";
+
+      if (!showPracticeFundingFeedback({ title, message })) {
+        Alert.alert(title, message);
+      }
+    } finally {
+      if (
+        practiceMounted.current &&
+        practiceRequestEpoch.current === requestEpoch &&
+        practiceFundingLock.current === requestLock
+      ) {
+        practiceFundingLock.current = false;
+        setPracticeLoading(false);
+      }
     }
   }
 
@@ -940,29 +1053,57 @@ const token =
           </View>
         ) : null}
 
-        <Pressable
-          style={styles.primary}
-          disabled={practiceLoading}
-          onPress={() =>
-            updatePracticeFunds(
-              "PRACTICE_DEPOSIT"
-            )
-          }
-        >
+        {pendingPracticeFunding ? (
+            <View style={styles.practiceFundingFeedbackCard}>
+              <Text style={styles.practiceFundingFeedbackTitle}>
+                Pending Practice Funding
+              </Text>
+              <Text style={styles.practiceFundingFeedbackText}>
+                {pendingPracticeFunding.type === "PRACTICE_DEPOSIT"
+                  ? "Deposit"
+                  : "Withdrawal"}{" "}
+                KES {money(pendingPracticeFunding.amount)} is pending.
+                New funding is disabled until this operation is resolved.
+              </Text>
+              <Pressable
+                style={styles.secondary}
+                disabled={practiceLoading}
+                onPress={retryPracticeFunding}
+              >
+                <Text style={styles.secondaryText}>
+                  Retry Pending Practice Funding
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <Pressable
+            style={styles.primary}
+            disabled={
+              practiceLoading ||
+              !practiceRecoveryReady ||
+              !!pendingPracticeFunding
+            }
+            onPress={() =>
+              updatePracticeFunds("PRACTICE_DEPOSIT")
+            }
+          >
           <Text style={styles.primaryText}>
             Deposit Practice Funds
           </Text>
         </Pressable>
 
         <Pressable
-          style={styles.secondary}
-          disabled={practiceLoading}
-          onPress={() =>
-            updatePracticeFunds(
-              "PRACTICE_WITHDRAWAL"
-            )
-          }
-        >
+            style={styles.secondary}
+            disabled={
+              practiceLoading ||
+              !practiceRecoveryReady ||
+              !!pendingPracticeFunding
+            }
+            onPress={() =>
+              updatePracticeFunds("PRACTICE_WITHDRAWAL")
+            }
+          >
           <Text style={styles.secondaryText}>
             Withdraw Practice Funds
           </Text>

@@ -1,4 +1,4 @@
-import { userGetItem } from "../../auth/userStorage";
+import { userGetItem } from "../../services/auth/userStorage";
 
 const clean = (value) => String(value ?? "").trim();
 const upper = (value) => clean(value).toUpperCase();

@@ -12,8 +12,8 @@ import { router, useFocusEffect } from "expo-router";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
 import { ContainedPanel } from "../src/components/mobile/MobileUI";
-import { userGetItem, userSetItem } from "../src/auth/userStorage";
-import { loadBrokerAccounts, saveBrokerAccounts, migrateLegacyBrokerProfileToCanonicalAccounts } from "../src/services/brokers/brokerAccountStore";
+import { userGetItem, userSetItem } from "../src/services/auth/userStorage";
+import { loadBrokerAccounts, migrateLegacyBrokerProfileToCanonicalAccounts, updateBrokerAccountProfile, setDefaultBrokerAccount, disconnectBrokerAccount } from "../src/services/brokers/brokerAccountStore";
 import { buildBrokerFeeSchedule, describeBrokerFeeSchedule } from "../src/services/brokers/brokerFeeScheduleManagementService";
 
 const BROKER_ACCOUNTS_KEY = "brokerAccounts";
@@ -86,11 +86,20 @@ export default function BrokerAccounts() {
     setAccounts(Array.isArray(canonical) ? canonical : []);
   }
 
-  const connectedIds = useMemo(() => {
-    return accounts
-      .filter((item) => item.connected)
-      .map((item) => item.id);
+  const activeAccounts = useMemo(() => {
+    return accounts.filter(
+      (item) =>
+        item.connected === true &&
+        item.linked === true &&
+        !["INACTIVE", "DISCONNECTED", "SUSPENDED"].includes(
+          String(item.status || "").toUpperCase()
+        )
+    );
   }, [accounts]);
+
+  const connectedIds = useMemo(() => {
+    return activeAccounts.map((item) => item.brokerId || item.id);
+  }, [activeAccounts]);
 
   const availableBrokers = useMemo(() => {
   return AVAILABLE_BROKERS.filter(
@@ -101,12 +110,24 @@ export default function BrokerAccounts() {
   const defaultBroker = accounts.find((item) => item.defaultBroker);
 
   function startConnect(broker) {
-    const existing = accounts.find((item) => item.id === broker.id);
+    const existing = accounts.find(
+      item => item.id === broker.id
+    );
 
-    setEditingBroker(broker);
+    // Broker registry IDs are not account identities.
+    // Never select the first account sharing a broker ID.
+    if (!existing) {
+      Alert.alert(
+        "Broker registration required",
+        "Select an existing account card to edit, or use Broker Profile to register a new real broker."
+      );
+      return;
+    }
+
+    setEditingBroker(existing);
 
     setForm({
-      accountNumber: existing?.accountNumber || "",
+      accountNumber: existing?.clientNumber || existing?.accountNumber || "",
       cdsNumber: existing?.cdsNumber || "",
       nickname: existing?.nickname || broker.shortName || broker.name,
       commissionRatePct: existing?.feeSchedule?.commissionRatePct != null ? String(existing.feeSchedule.commissionRatePct) : "",
@@ -123,8 +144,30 @@ export default function BrokerAccounts() {
   async function saveBrokerConnection() {
     if (!editingBroker) return;
 
-    const existing = accounts.find((item) => item.id === editingBroker.id);
-    const now = new Date().toISOString();
+    const existing = accounts.find(
+      item => item.id === editingBroker.id
+    );
+
+    if (!existing) {
+      Alert.alert(
+        "Broker registration required",
+        "Use Broker Profile to register a new real broker."
+      );
+      return;
+    }
+
+    if (
+      form.accountNumber.trim() !==
+        String(existing.clientNumber || existing.accountNumber || "").trim() ||
+      form.cdsNumber.trim() !==
+        String(existing.cdsNumber || "").trim()
+    ) {
+      Alert.alert(
+        "Broker identity protected",
+        "Client ID and CDS identity cannot be changed here."
+      );
+      return;
+    }
 
     const hasAnyFeeInput = Boolean(
       String(form.commissionRatePct || "").trim() ||
@@ -146,128 +189,77 @@ export default function BrokerAccounts() {
           verifiedAt: form.feeVerifiedAt,
           verificationConfirmed: form.feeVerificationConfirmed === true
         })
-      : (existing?.feeSchedule || null);
+      : (existing.feeSchedule || null);
 
-    const nextAccount = {
-      id: editingBroker.id,
-      brokerId: editingBroker.id,
-      name: editingBroker.name,
-      broker: editingBroker.name,
-      shortName: editingBroker.shortName,
-      nickname: form.nickname.trim() || editingBroker.shortName,
-      accountNumber: form.accountNumber.trim(),
-      clientNumber: form.accountNumber.trim(),
-      cdsNumber: form.cdsNumber.trim(),
-      connected: true,
-      linked: true,
-      status: "ACTIVE",
-      connectionMode: "MANUAL_PROFILE",
-      apiMode: "PENDING_BROKER_API",
-      bestFor: editingBroker.bestFor,
-      defaultBroker: accounts.length === 0,
-      connectedAt: now,
-      updatedAt: now,
-      lastSyncAt: existing?.lastSyncAt || null,
-      feeSchedule
-    };
+    try {
+      await updateBrokerAccountProfile({
+        accountId: existing.id,
+        expectedUpdatedAt: editingBroker.updatedAt,
+        nickname: form.nickname.trim() || existing.nickname,
+        feeSchedule
+      });
 
-    const without = accounts.filter((item) => item.id !== editingBroker.id);
-    let next = [nextAccount, ...without];
+      await load();
+      setEditingBroker(null);
 
-    if (!next.some((item) => item.defaultBroker)) {
-      next = next.map((item, index) => ({
-        ...item,
-        defaultBroker: index === 0
-      }));
+      Alert.alert(
+        "Broker Profile Updated",
+        "Nickname and fee schedule saved."
+      );
+    } catch (error) {
+      const stale = String(error?.message || "").includes(
+        "BROKER_PROFILE_STALE_RELOAD_REQUIRED"
+      );
+
+      Alert.alert(
+        stale ? "Broker Profile Changed" : "Unable to Save",
+        stale
+          ? "This broker account changed while you were editing. Reload the account before trying again."
+          : String(error?.message || "Broker profile update failed.")
+      );
+
+      if (stale) {
+        await load();
+        setEditingBroker(null);
+      }
     }
-
-    await persistAccounts(next);
-
-    setEditingBroker(null);
-    setForm({
-      accountNumber: "",
-      cdsNumber: "",
-      nickname: "",
-      commissionRatePct: "",
-      otherChargesRatePct: "",
-      minimumCommission: "",
-      fixedCharges: "",
-      feeCurrency: "KES",
-      feeSource: "",
-      feeVerifiedAt: "",
-      feeVerificationConfirmed: false
-    });
-
-    Alert.alert("Broker Connected", `${editingBroker.name} profile saved.`);
   }
 
   async function setDefaultBroker(account) {
-    const next = accounts.map((item) => ({
-      ...item,
-      defaultBroker: item.id === account.id,
-      updatedAt: new Date().toISOString()
-    }));
-
-    await persistAccounts(next);
+    try {
+      await setDefaultBrokerAccount(account.id);
+      await load();
+    } catch (error) {
+      Alert.alert(
+        "Unable to Change Default Broker",
+        String(error?.message || "Default broker update failed.")
+      );
+    }
   }
 
   async function disconnectBroker(account) {
     Alert.alert(
       "Disconnect Broker",
-      `Disconnect ${account.name}? This will not delete portfolio history.`,
+      `Disconnect ${account.name || account.brokerName || account.nickname}? This will not delete portfolio history.`,
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Disconnect",
           style: "destructive",
           onPress: async () => {
-            let next = accounts.filter((item) => item.id !== account.id);
-
-            if (next.length && !next.some((item) => item.defaultBroker)) {
-              next = next.map((item, index) => ({
-                ...item,
-                defaultBroker: index === 0
-              }));
+            try {
+              await disconnectBrokerAccount(account.id);
+              await load();
+            } catch (error) {
+              Alert.alert(
+                "Unable to Disconnect Broker",
+                String(error?.message || "Broker disconnect failed.")
+              );
             }
-
-            await persistAccounts(next);
           }
         }
       ]
     );
-  }
-
-  async function persistAccounts(next) {
-    await saveBrokerAccounts(next);
-
-    const defaultAccount =
-      next.find((item) => item.defaultBroker) || next[0] || null;
-
-    if (defaultAccount) {
-      await userSetItem(
-        DEFAULT_BROKER_KEY,
-        JSON.stringify({
-          id: defaultAccount.id,
-          brokerId: defaultAccount.id,
-          broker: defaultAccount.name,
-          name: defaultAccount.name,
-          nickname: defaultAccount.nickname,
-          accountNumber: defaultAccount.accountNumber,
-          clientNumber: defaultAccount.clientNumber,
-          cdsNumber: defaultAccount.cdsNumber,
-          connected: defaultAccount.connected,
-          linked: defaultAccount.linked,
-          defaultBroker: true,
-          connectionMode: defaultAccount.connectionMode,
-          apiMode: defaultAccount.apiMode,
-          status: defaultAccount.status,
-          feeSchedule: defaultAccount.feeSchedule || null,
-          updatedAt: new Date().toISOString()
-        })
-      );
-    }
-
-    setAccounts(next);
   }
 
   return (
@@ -386,7 +378,7 @@ export default function BrokerAccounts() {
           onPress={() => setActivePanel("connected")}
         >
           <Text style={[styles.panelTabText, activePanel === "connected" && styles.panelTabTextActive]}>
-            Connected ({accounts.length})
+            Connected ({activeAccounts.length})
           </Text>
         </Pressable>
         <Pressable
@@ -421,7 +413,11 @@ export default function BrokerAccounts() {
                       : styles.connectedBadge
                   }
                 >
-                  {account.defaultBroker ? "DEFAULT" : "CONNECTED"}
+                  {account.status === "INACTIVE" || account.connected === false
+                    ? "INACTIVE"
+                    : account.defaultBroker
+                      ? "DEFAULT"
+                      : "CONNECTED"}
                 </Text>
               </View>
 
@@ -439,7 +435,9 @@ export default function BrokerAccounts() {
               ) : null}
 
               <View style={styles.buttonRow}>
-                {!account.defaultBroker ? (
+                {activeAccounts.some(
+                  (item) => item.id === account.id
+                ) && !account.defaultBroker ? (
                   <Pressable
                     style={styles.smallButton}
                     onPress={() => setDefaultBroker(account)}
@@ -482,7 +480,7 @@ export default function BrokerAccounts() {
 
         <Pressable
           style={styles.connectButton}
-          onPress={() => startConnect(broker)}
+          onPress={() => router.push("/broker-profile")}
         >
           <Text style={styles.connectButtonText}>Connect</Text>
         </Pressable>

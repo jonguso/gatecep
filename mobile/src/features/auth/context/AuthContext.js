@@ -30,7 +30,31 @@ import {
   restorePortfolioFromCloud
 } from "../../portfolio/loadUserPortfolio";
 
+
+
+import {
+  reconcileDefaultBrokerProfile
+} from "../../../services/brokers/brokerAccountStore";
+
+import {
+  createTrustedPracticeAuthBridge
+} from "../../investor/practiceAdmissionRuntime";
+
 const AuthContext = createContext(null);
+
+const practiceAuthBridge = createTrustedPracticeAuthBridge({
+  requestLogin: loginUser,
+  readStoredToken: getStoredAccessToken,
+  verifyCurrentUser: getCurrentUser,
+  commitSession: async ({ accessToken, user }) => {
+    await saveAuthSession({ accessToken, user });
+    await saveSession(user);
+  },
+  clearSession: async () => {
+    await clearAuthSession();
+    await clearUserSession();
+  }
+});
 
 const USER_SCOPED_CACHE_KEYS = [
   "gatecepPortfolio",
@@ -54,6 +78,32 @@ export function AuthProvider({ children }) {
     restoreSession();
   }, []);
 
+  async function recoverAuthenticatedBrokerCache() {
+    try {
+      const result =
+        await reconcileDefaultBrokerProfile();
+
+      if (result?.status === "AMBIGUOUS_DEFAULT") {
+        console.warn(
+          "Broker cache recovery skipped: ambiguous canonical default."
+        );
+      }
+
+      return result;
+    } catch (error) {
+      // Recovery failure must not invalidate authentication.
+      console.warn(
+        "Broker cache recovery skipped:",
+        error?.message || error
+      );
+
+      return {
+        status: "RECOVERY_SKIPPED",
+        repaired: false
+      };
+    }
+  }
+
   async function clearUserScopedCaches() {
     await AsyncStorage.multiRemove(
       USER_SCOPED_CACHE_KEYS
@@ -61,223 +111,102 @@ export function AuthProvider({ children }) {
   }
 
   async function restoreSession() {
-  try {
-    const token =
-      await getStoredAccessToken();
-
-    const storedUser =
-      await getStoredUser();
-
-    if (!token) {
-      setAccessToken(null);
-      setUser(null);
-      return;
-    }
-
-    /*
-     * Begin with the locally stored authenticated user.
-     *
-     * A temporary failure from /auth/me must not destroy
-     * an otherwise valid local session.
-     */
-    let resolvedUser = storedUser;
+    setLoading(true);
 
     try {
-      const currentUser =
-        await getCurrentUser(token);
+      await practiceAuthBridge.restore();
 
-      if (currentUser) {
-        /*
-         * Support APIs that return either:
-         *
-         * { id, email, username }
-         *
-         * or:
-         *
-         * { ok: true, user: {...} }
-         */
-        resolvedUser =
-          currentUser?.user ||
-          currentUser;
+      const token = await getStoredAccessToken();
+      const restoredUser = await getStoredUser();
+
+      await recoverAuthenticatedBrokerCache();
+
+      setAccessToken(token);
+      setUser(restoredUser);
+
+      try {
+        await restorePortfolioFromCloud();
+      } catch (error) {
+        console.warn(
+          "Portfolio restoration skipped:",
+          error?.message || error
+        );
       }
-    } catch (currentUserError) {
-      if (currentUserError?.isAuthenticationError) {
-        throw currentUserError;
+    } catch (error) {
+      if (error?.isAuthenticationError) {
+        await clearAuthSession();
+        await clearUserSession();
+        await clearUserScopedCaches();
+
+        setAccessToken(null);
+        setUser(null);
+      } else {
+        // Preserve the existing offline session fallback.
+        const token = await getStoredAccessToken();
+        const cachedUser = await getStoredUser();
+
+        if (token && cachedUser) {
+          setAccessToken(token);
+          setUser(cachedUser);
+        } else {
+          setAccessToken(null);
+          setUser(null);
+        }
+
+        // Practice admission remains unavailable after
+        // failed backend verification.
       }
+    } finally {
+      setLoading(false);
+    }
+  }
 
-      console.warn(
-        "Current-user refresh failed; using stored session:",
-        currentUserError?.message ||
-          currentUserError
-      );
+  async function login(credentials) {
+    const previousUserId =
+      await getStoredAuthUserId();
+
+    const result =
+      await practiceAuthBridge.login(credentials);
+
+    const nextAccessToken =
+      result.accessToken;
+
+    const nextUser =
+      result.user;
+
+    const nextUserId =
+      nextUser?.id || nextUser?.userId;
+
+    if (
+      previousUserId &&
+      previousUserId !== nextUserId
+    ) {
+      await clearUserScopedCaches();
     }
 
-    if (!resolvedUser) {
-      throw new Error(
-        "Authenticated user could not be restored."
-      );
-    }
+    await recoverAuthenticatedBrokerCache();
 
-    const canonicalUserId =
-      resolvedUser?.id ||
-      resolvedUser?.userId;
+    setAccessToken(nextAccessToken);
+    setUser(nextUser);
 
-    if (!canonicalUserId) {
-      throw new Error(
-        "Restored authenticated user has no user ID."
-      );
-    }
-
-    /*
-     * Rewrite the canonical authentication record in case
-     * the API returned fresher user information.
-     */
-    await saveAuthSession({
-      accessToken: token,
-      user: resolvedUser
-    });
-
-    /*
-     * Restore the namespace before any user-scoped reads.
-     */
-    await saveSession(resolvedUser);
-
-    setAccessToken(token);
-    setUser(resolvedUser);
-
-    /*
-     * Portfolio restoration is useful, but it must not
-     * invalidate authentication if the portfolio API fails.
-     */
     try {
       await restorePortfolioFromCloud();
-    } catch (portfolioError) {
+    } catch (error) {
       console.warn(
-        "Portfolio restoration skipped:",
-        portfolioError?.message ||
-          portfolioError
+        "Portfolio restoration skipped after login:",
+        error?.message || error
       );
     }
-  } catch (error) {
-    console.error(
-      "Unable to restore authentication session:",
-      error
-    );
 
-    await clearAuthSession();
-    await clearUserSession();
-    await clearUserScopedCaches();
-
-    setAccessToken(null);
-    setUser(null);
-  } finally {
-    setLoading(false);
+    return result;
   }
-}
-
- async function login(credentials) {
-  const previousUserId =
-    await getStoredAuthUserId();
-
-  const result =
-    await loginUser(credentials);
-
-  /*
-   * Support either login response structure:
-   *
-   * {
-   *   accessToken,
-   *   user
-   * }
-   *
-   * or:
-   *
-   * {
-   *   data: {
-   *     accessToken,
-   *     user
-   *   }
-   * }
-   */
-  const loginData =
-    result?.data || result;
-
-  const nextAccessToken =
-    loginData?.accessToken ||
-    loginData?.token;
-
-  const nextUser =
-    loginData?.user;
-
-  if (!nextAccessToken) {
-    throw new Error(
-      "Login response did not include an access token."
-    );
-  }
-
-  if (!nextUser) {
-    throw new Error(
-      "Login response did not include a user."
-    );
-  }
-
-  const nextUserId =
-    nextUser?.id ||
-    nextUser?.userId;
-
-  if (!nextUserId) {
-    throw new Error(
-      "Login response user did not include an ID."
-    );
-  }
-
-  if (
-    previousUserId &&
-    previousUserId !== nextUserId
-  ) {
-    await clearUserScopedCaches();
-  }
-
-  await saveAuthSession({
-    accessToken: nextAccessToken,
-    user: nextUser
-  });
-
-  /*
-   * Must happen before screens use userGetItem().
-   */
-  await saveSession(nextUser);
-
-  setAccessToken(nextAccessToken);
-  setUser(nextUser);
-
-  try {
-    await restorePortfolioFromCloud();
-  } catch (portfolioError) {
-    console.warn(
-      "Portfolio restoration skipped after login:",
-      portfolioError?.message ||
-        portfolioError
-    );
-  }
-
-  return {
-    ...loginData,
-    accessToken: nextAccessToken,
-    user: nextUser
-  };
-}
 
   async function register(payload) {
     return await registerUser(payload);
   }
 
   async function logout() {
-    /*
-     * Clear both authentication systems.
-     */
-    await clearAuthSession();
-    await clearUserSession();
+    await practiceAuthBridge.logout();
 
     await clearUserScopedCaches();
 

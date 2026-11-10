@@ -12,6 +12,62 @@ import {
 } from "../portfolio/portfolioSnapshotTrigger";
 
 
+
+const REAL_SYNC_BROKER_IDS = new Set([
+  "AIB",
+  "ABC",
+  "NCBA",
+  "FAIDA",
+  "GENGHIS"
+]);
+
+function requireRealSyncBroker(account) {
+  const brokerId = String(
+    account?.brokerId ?? ""
+  ).trim().toUpperCase();
+
+  const connectionMode = String(
+    account?.connectionMode ?? ""
+  ).toUpperCase();
+
+  const apiMode = String(
+    account?.apiMode ?? ""
+  ).toUpperCase();
+
+  if (
+    !REAL_SYNC_BROKER_IDS.has(brokerId) ||
+    account?.isPractice === true ||
+    /PRACTICE|DEMO|SIMULATION/.test(connectionMode) ||
+    /PRACTICE|DEMO|SIMULATION/.test(apiMode)
+  ) {
+    throw new Error(
+      "REAL_BROKER_IDENTITY_REQUIRED"
+    );
+  }
+
+  return brokerId;
+}
+
+function requireSuccessfulBrokerSync(result) {
+  if (
+    result?.ok !== true ||
+    !Array.isArray(result.holdings) ||
+    result.holdings.length === 0 ||
+    result.cash === null ||
+    result.cash === undefined ||
+    typeof result.cash === "boolean" ||
+    String(result.cash).trim() === "" ||
+    !Number.isFinite(Number(result.cash)) ||
+    Number(result.cash) < 0
+  ) {
+    throw new Error(
+      "REAL_BROKER_SYNC_EVIDENCE_INVALID"
+    );
+  }
+
+  return result;
+}
+
 export async function syncAllBrokerPortfolios() {
   const accounts = await loadBrokerAccounts();
 
@@ -25,10 +81,16 @@ export async function syncAllBrokerPortfolios() {
     };
   }
 
+  for (const account of accounts) {
+    requireRealSyncBroker(account);
+  }
+
   const results = [];
 
   for (const account of accounts) {
-    const result = await syncBrokerPortfolio(account);
+    const result = requireSuccessfulBrokerSync(
+      await syncBrokerPortfolio(account)
+    );
     results.push(result);
   }
 
@@ -73,10 +135,27 @@ export async function syncBrokerPortfolio(accountOrBrokerId) {
       ? { brokerId: accountOrBrokerId }
       : accountOrBrokerId;
 
-  const brokerId = account?.brokerId || account?.id || "SIM";
+  const brokerId = requireRealSyncBroker(account);
 
   const portfolioResponse = await getBrokerPortfolio(brokerId);
   const cashResponse = await getBrokerCashBalance(brokerId);
+
+  if (
+    portfolioResponse?.ok !== true ||
+    cashResponse?.ok !== true ||
+    !Array.isArray(portfolioResponse?.holdings) ||
+    portfolioResponse.holdings.length === 0 ||
+    cashResponse.cash === null ||
+    cashResponse.cash === undefined ||
+    typeof cashResponse.cash === "boolean" ||
+    String(cashResponse.cash).trim() === "" ||
+    !Number.isFinite(Number(cashResponse.cash)) ||
+    Number(cashResponse.cash) < 0
+  ) {
+    throw new Error(
+      "REAL_BROKER_SYNC_EVIDENCE_INVALID"
+    );
+  }
 
   const holdings = normalizeBrokerHoldings(
     portfolioResponse?.holdings || [],

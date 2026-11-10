@@ -23,6 +23,11 @@ import {
  */
 
 export async function buildBrokerPortfolioImportPreview() {
+  // C78CH-R8E1H24:
+  // Practice reconciliation approvals must never create
+  // canonical REAL portfolio import requests.
+  return [];
+
 
   const [
   actions,

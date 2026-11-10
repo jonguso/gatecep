@@ -18,7 +18,7 @@ const LEGACY_MIRROR_KEY =
   "brokerMirrorPortfolio";
 
 let userStorageLoader =
-  () => import("../../auth/userStorage.js");
+  () => import("../../services/auth/userStorage.js");
 
 function normalizeAccountKey(value) {
   return String(value || "")
@@ -137,7 +137,7 @@ export function __setBrokerAccountEvidenceStorageLoaderForTests(
 
 export function __resetBrokerAccountEvidenceStorageLoaderForTests() {
   userStorageLoader =
-    () => import("../../auth/userStorage.js");
+    () => import("../../services/auth/userStorage.js");
 }
 
 export async function loadBrokerAccountEvidenceRegistry() {

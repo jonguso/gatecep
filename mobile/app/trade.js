@@ -14,7 +14,7 @@ import {
 import { router, useLocalSearchParams } from "expo-router";
 import useMarketData from "../src/services/markets/useMarketData";
 import { validateOrder } from "../src/utils/orderValidator";
-import { userGetItem, userSetItem } from "../src/auth/userStorage";
+import { userGetItem, userSetItem } from "../src/services/auth/userStorage";
 import { savePracticePortfolio } from "../src/features/investor/investorContextStore";
 import {
   createBasketExecution,

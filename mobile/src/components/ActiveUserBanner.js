@@ -9,7 +9,7 @@ import { useAuth } from "../features/auth/hooks/useAuth";
 
 import { router, useFocusEffect } from "expo-router";
 import { getCurrentSession } from "../auth/authStore";
-import { userGetItem } from "../auth/userStorage";
+import { userGetItem } from "../services/auth/userStorage";
 import {
   normalizeInvestorProfile
 } from "../features/profile/investorProfileContract";

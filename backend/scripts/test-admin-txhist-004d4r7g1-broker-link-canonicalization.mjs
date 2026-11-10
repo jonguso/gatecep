@@ -67,7 +67,7 @@ console.log(
 
 assert.match(
   source,
-  /ON CONFLICT\s*\(\s*user_id,\s*broker,\s*client_number,\s*cds_number\s*\)/s
+  /ON CONFLICT\s*\(\s*user_id,\s*broker\s*\)/s
 );
 
 console.log(
@@ -95,11 +95,35 @@ console.log(
 
 assert.doesNotMatch(
   source,
-  /ON CONFLICT\s*\(\s*user_id,\s*broker\s*\)/s
+  /ON CONFLICT\s*\(\s*user_id,\s*broker,\s*client_number,\s*cds_number\s*\)/s
 );
 
 console.log(
   "STALE_CONFLICT_TARGET_REMOVED=PASS"
+);
+
+assert.match(
+  source,
+  /user_broker_links\.client_number\s+IS NOT DISTINCT FROM EXCLUDED\.client_number/s
+);
+
+assert.match(
+  source,
+  /user_broker_links\.cds_number\s+IS NOT DISTINCT FROM EXCLUDED\.cds_number/s
+);
+
+assert.match(
+  source,
+  /result\.rows\.length !== 1/
+);
+
+assert.match(
+  source,
+  /BROKER_LINK_IDENTITY_CONFLICT/
+);
+
+console.log(
+  "BROKER_IDENTITY_CONFLICT_GUARD=PASS"
 );
 
 console.log(

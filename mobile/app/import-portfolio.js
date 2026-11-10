@@ -20,7 +20,7 @@ import {
 } from "../src/security/importFileSecurity";
 
 import { applySecurityMaster } from "../src/utils/nseSecurityMaster";
-import { userSetItem } from "../src/auth/userStorage";
+import { userSetItem } from "../src/services/auth/userStorage";
 import { buildSyncStatus } from "../src/portfolio/syncStatus";
 import {
   loadVerifiedUserCds,

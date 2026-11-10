@@ -73,6 +73,6 @@ export function findBrokerById(id = "GATECEP_PRACTICE") {
   return (
     BROKER_REGISTRY.find(
       (broker) => String(broker.id).toUpperCase() === canonicalId
-    ) || BROKER_REGISTRY[0]
+    ) || null
   );
 }

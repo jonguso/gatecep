@@ -15,7 +15,7 @@ import { loadUnifiedPortfolio } from "../../src/portfolio/unifiedPortfolioApi";
 import { buildCoachPortfolioReview } from "../../src/portfolio/coachPortfolioReview";
 import {
   userGetItem
-} from "../../src/auth/userStorage";
+} from "../../src/services/auth/userStorage";
 
 import {
   RECOMMENDATION_STATUS,

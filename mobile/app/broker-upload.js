@@ -10,7 +10,7 @@ import { router } from "expo-router";
 
 import {
   userGetItem
-} from "../src/auth/userStorage";
+} from "../src/services/auth/userStorage";
 import { buildSyncStatus } from "../src/portfolio/syncStatus";
 import { ContainedPanel } from "../src/components/mobile/MobileUI";
 
