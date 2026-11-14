@@ -1,5 +1,6 @@
 import express from "express";
 import { authRequired } from "../../middleware/authRequired.js";
+import { requireRole } from "../../middleware/requireRole.js";
 
 import {
   getBrokerLinks,
@@ -8,7 +9,7 @@ import {
 
 const router = express.Router();
 
-router.get("/", authRequired, async (req, res) => {
+router.get("/", authRequired, requireRole("USER"), async (req, res) => {
   try {
     const brokers = await getBrokerLinks(req.user.id);
 
@@ -24,7 +25,7 @@ router.get("/", authRequired, async (req, res) => {
   }
 });
 
-router.post("/", authRequired, async (req, res) => {
+router.post("/", authRequired, requireRole("USER"), async (req, res) => {
   try {
     const broker = await addBrokerLink(req.user.id, req.body);
 

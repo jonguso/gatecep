@@ -9,6 +9,7 @@
 
 import express from "express";
 import { authRequired } from "../../middleware/authRequired.js";
+import { requireRole } from "../../middleware/requireRole.js";
 import { pool } from "../../database/db.js";
 
 const router = express.Router();
@@ -46,7 +47,7 @@ function normalizeInvestorProfile(body = {}) {
   };
 }
 
-router.get("/", authRequired, async (req, res) => {
+router.get("/", authRequired, requireRole("USER"), async (req, res) => {
   const result = await pool.query(
     `
     SELECT
@@ -73,7 +74,7 @@ router.get("/", authRequired, async (req, res) => {
   res.json({ ok: true, profile: result.rows[0] || null });
 });
 
-router.post("/", authRequired, async (req, res) => {
+router.post("/", authRequired, requireRole("USER"), async (req, res) => {
   const profile = normalizeInvestorProfile(req.body || {});
 
   const result = await pool.query(

@@ -1,3 +1,4 @@
+import { assertActiveInvestor } from "./investorAccountAuthorization.policy.js";
 import { pool } from "../../database/db.js";
 
 import {
@@ -36,6 +37,7 @@ export async function enrollInvestorCdsIdentity({
 
   try {
     await client.query("BEGIN");
+    await assertActiveInvestor(client, userId);
 
     const existing = await client.query(
       `

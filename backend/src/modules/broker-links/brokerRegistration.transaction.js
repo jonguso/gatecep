@@ -1,3 +1,4 @@
+import { assertActiveInvestor } from "../investor-profile/investorAccountAuthorization.policy.js";
 import { v4 as uuid } from "uuid";
 import { pool } from "../../database/db.js";
 
@@ -51,6 +52,7 @@ export async function registerInvestorBroker({
 
   try {
     await client.query("BEGIN");
+    await assertActiveInvestor(client, userId);
 
     const profile = await client.query(
       `
