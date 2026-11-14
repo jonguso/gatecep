@@ -12,7 +12,7 @@ animation:"slide_from_right"
 >
 
 <Stack.Screen name="welcome"/>
-<Stack.Screen name="name"/>
+
 <Stack.Screen name="goal"/>
 <Stack.Screen name="experience"/>
 <Stack.Screen name="horizon"/>

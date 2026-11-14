@@ -80,7 +80,6 @@ export function useWelcomeJourney() {
     };
 
     return {
-      userId: "demo",
       goal: mapGoal[answers.goal] || "WEALTH_GROWTH",
       timeHorizon: mapTime[answers.timeHorizon] || "3_5_YEARS",
       marketDrop: mapDrop[answers.marketDrop] || "WAIT",

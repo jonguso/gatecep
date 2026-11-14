@@ -1,7 +1,8 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 
 import {
   ActivityIndicator,
+  Pressable,
   Text,
   View
 } from "react-native";
@@ -117,6 +118,8 @@ async function waitForUserNamespace({
 }
 
 export default function Index() {
+  const [startupError, setStartupError] = useState(null);
+  const [retryVersion, setRetryVersion] = useState(0);
   const {
     loading,
     isAuthenticated,
@@ -126,6 +129,8 @@ export default function Index() {
 
   useEffect(() => {
     let cancelled = false;
+
+    setStartupError(null);
 
     async function routeUser() {
       if (loading) {
@@ -272,95 +277,48 @@ export default function Index() {
         const practicePortfolio =
           context?.practicePortfolio || null;
 
-        const hasCompletedProfile =
-          cloudProfileState?.status === "FOUND" ||
-          context?.profile?.onboardingCompleted === true;
-
-        if (hasCompletedProfile) {
-          await hydrateInvestorHistoryBeforeDashboard();
-
-          if (cancelled) {
-            return;
-          }
-
-          router.replace("/(tabs)/dashboard");
-          return;
-        }
-
         /*
-         * UNKNOWN is not evidence that the investor lacks a profile.
-         * Keep authenticated returning users out of onboarding during a
-         * temporary profile-service interruption.
+         * R71 — Investor journey authority.
+         *
+         * A cloud profile is not proof that Investor DNA
+         * or Practice Portfolio creation is complete.
+         *
+         * Cloud verification failure must not automatically
+         * admit an incomplete investor to Dashboard.
          */
         if (cloudProfileState?.status === "UNKNOWN") {
           console.warn(
-            "Investor profile verification deferred:",
+            "Investor cloud profile verification deferred:",
             cloudProfileState?.error
           );
-          await hydrateInvestorHistoryBeforeDashboard();
-
-          if (cancelled) {
-            return;
-          }
-
-          router.replace("/(tabs)/dashboard");
-          return;
         }
 
-        let firstName =
-  context?.identity?.firstName ||
-  profile?.firstName ||
-  null;
+        /*
+         * Registration is the authority for investor names.
+         * Do not infer names from usernames or request them
+         * again during onboarding.
+         */
+        const firstName =
+          String(user?.firstName || "").trim();
 
-let lastName =
-  context?.identity?.lastName ||
-  profile?.lastName ||
-  null;
+        const lastName =
+          String(user?.lastName || "").trim();
 
-/*
- * Migrate older completed investor records that were
- * created before GateCEP started collecting names.
- */
-if (
-  !firstName &&
-  context?.journey?.hasInvestorDNA &&
-  context?.journey?.hasPracticePortfolio &&
-  user?.username
-) {
-  const username =
-    String(user.username).trim();
+        if (!firstName || !lastName) {
+          throw new Error(
+            "AUTHENTICATED_INVESTOR_NAME_REQUIRED"
+          );
+        }
 
-  const nameParts =
-    username.split(/\s+/);
-
-  firstName =
-    nameParts[0] || username;
-
-  lastName =
-    nameParts.slice(1).join(" ");
-
-  await saveProfile({
-    firstName,
-    lastName,
-    identityMigratedFromAuth: true
-  });
-
-  console.log(
-    "LEGACY INVESTOR NAME MIGRATED:",
-    {
-      firstName,
-      lastName
-    }
-  );
-}
-
-const hasName =
-  Boolean(firstName);
-
-if (!hasName && cloudProfileState?.status === "MISSING") {
-  router.replace("/onboarding/name");
-  return;
-}
+        if (
+          profile?.firstName !== firstName ||
+          profile?.lastName !== lastName
+        ) {
+          await saveProfile({
+            firstName,
+            lastName
+          });
+        }
 
         const hasInvestorDNA =
           Boolean(
@@ -403,11 +361,19 @@ if (!hasName && cloudProfileState?.status === "MISSING") {
         );
 
         /*
-         * Do not send an authenticated user back through
-         * onboarding because of a temporary restoration race.
+         * R75F — Preserve authenticated identity.
+         * Restoration errors require retry, not logout.
          */
         if (!cancelled) {
-          router.replace("/login");
+          const missingNames =
+            error?.message ===
+            "AUTHENTICATED_INVESTOR_NAME_REQUIRED";
+
+          setStartupError(
+            missingNames
+              ? "Your account is missing required registration names. Please contact GateCEP support."
+              : "Unable to restore your investor journey. Please retry."
+          );
         }
       }
     }
@@ -421,8 +387,33 @@ if (!hasName && cloudProfileState?.status === "MISSING") {
     loading,
     isAuthenticated,
     user?.id,
-    accessToken
+    accessToken,
+    retryVersion
   ]);
+
+  if (startupError) {
+    return (
+      <View style={styles.screen}>
+        <Text style={styles.message}>
+          {startupError}
+        </Text>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Retry GateCEP startup"
+          style={styles.retryButton}
+          onPress={() => {
+            setStartupError(null);
+            setRetryVersion(value => value + 1);
+          }}
+        >
+          <Text style={styles.retryText}>
+            Retry
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.screen}>
@@ -449,6 +440,24 @@ const styles = {
 
   message: {
     color: "#94a3b8",
-    marginTop: 12
+    marginTop: 12,
+    textAlign: "center",
+    paddingHorizontal: 24
+  },
+
+  retryButton: {
+    marginTop: 24,
+    minWidth: 150,
+    minHeight: 48,
+    borderRadius: 12,
+    backgroundColor: "#08A9E6",
+    justifyContent: "center",
+    alignItems: "center"
+  },
+
+  retryText: {
+    color: "#ffffff",
+    fontWeight: "700",
+    fontSize: 15
   }
 };
