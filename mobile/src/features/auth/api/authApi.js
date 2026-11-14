@@ -23,9 +23,8 @@ async function readJsonResponse(response) {
   }
 }
 
-export async function registerUser({ email, username, password }) {
+export async function registerUser({ firstName, lastName, email, phoneNumber, username, password }) {
   const url = `${API_URL}/auth/register`;
-  console.log("REGISTER URL:", url);
 
   try {
     const response = await fetch(url, {
@@ -33,11 +32,10 @@ export async function registerUser({ email, username, password }) {
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ email, username, password })
+      body: JSON.stringify({ firstName, lastName, email, phoneNumber, username, password })
     });
 
     const data = await readJsonResponse(response);
-    console.log("REGISTER RESPONSE:", response.status, data);
 
     if (!response.ok || !data.ok) {
       throw new Error(data.error || "Registration failed");
@@ -45,14 +43,12 @@ export async function registerUser({ email, username, password }) {
 
     return data;
   } catch (error) {
-    console.log("REGISTER NETWORK ERROR:", error?.message, url);
     throw error;
   }
 }
 
-export async function loginUser({ email, password }) {
+export async function loginUser({ username, password }) {
   const url = `${API_URL}/auth/login`;
-  console.log("LOGIN URL:", url);
 
   try {
     const response = await fetch(url, {
@@ -60,11 +56,10 @@ export async function loginUser({ email, password }) {
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ username, password })
     });
 
     const data = await readJsonResponse(response);
-    console.log("LOGIN RESPONSE:", response.status, data);
 
     if (!response.ok || !data.ok) {
       throw new Error(data.error || "Login failed");
@@ -72,14 +67,12 @@ export async function loginUser({ email, password }) {
 
     return data;
   } catch (error) {
-    console.log("LOGIN NETWORK ERROR:", error?.message, url);
     throw error;
   }
 }
 
 export async function getCurrentUser(accessToken) {
   const url = `${API_URL}/users/me`;
-  console.log("CURRENT USER URL:", url);
 
   try {
     const response = await fetch(url, {
@@ -89,7 +82,6 @@ export async function getCurrentUser(accessToken) {
     });
 
     const data = await readJsonResponse(response);
-    console.log("CURRENT USER RESPONSE:", response.status, data);
 
     if (response.status === 401 || response.status === 403) {
       throw new ApiAuthenticationError(
@@ -104,7 +96,6 @@ export async function getCurrentUser(accessToken) {
 
     return data.user;
   } catch (error) {
-    console.log("CURRENT USER NETWORK ERROR:", error?.message, url);
     throw error;
   }
 }

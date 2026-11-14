@@ -7,34 +7,9 @@ import {
 } from "react-native";
 import { router } from "expo-router";
 
-import {
-  userSetItem
-} from "../../src/services/auth/userStorage";
-
 export default function Welcome() {
-  async function createAccount() {
-    const user = {
-      id: `USER-${Date.now()}`,
-      authMode: "LOCAL_DEMO",
-      createdAt: new Date().toISOString()
-    };
-
-    await userSetItem(
-      "authUser",
-      JSON.stringify(user)
-    );
-
-    await userSetItem(
-      "isLoggedIn",
-      "true"
-    );
-
-    await userSetItem(
-      "appVersion",
-      "v2.0.0"
-    );
-
-    router.push("/onboarding/name");
+  function createAccount() {
+    router.replace("/register");
   }
 
   return (

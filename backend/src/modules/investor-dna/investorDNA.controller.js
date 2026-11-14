@@ -6,7 +6,7 @@ import {
 
 export async function create(req, res, next) {
   try {
-    const userId = req.body.userId || "demo-user";
+    const userId = req.user.id;
 
     const result = await createInvestorDNA(userId, req.body);
 
@@ -21,7 +21,7 @@ export async function create(req, res, next) {
 
 export async function get(req, res, next) {
   try {
-    const result = await readInvestorDNA(req.params.userId);
+    const result = await readInvestorDNA(req.user.id);
 
     if (!result) {
       return res.status(404).json({
@@ -42,7 +42,7 @@ export async function get(req, res, next) {
 export async function update(req, res, next) {
   try {
     const result = await updateInvestorDNA(
-      req.params.userId,
+      req.user.id,
       req.body
     );
 

@@ -4,6 +4,23 @@ import {
   findUserById
 } from "../modules/users/users.repository.js";
 
+
+function requiredJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+
+  if (
+    typeof secret !== "string" ||
+    secret.length < 32 ||
+    secret === "dev-access-secret"
+  ) {
+    throw new Error(
+      "JWT_SECRET_CONFIGURATION_INVALID"
+    );
+  }
+
+  return secret;
+}
+
 function canonicalStatus(value) {
   return String(value || "")
     .trim()
@@ -35,8 +52,7 @@ export async function authRequired(
     const payload =
       jwt.verify(
         token,
-        process.env.JWT_SECRET ||
-          "dev-access-secret"
+        requiredJwtSecret()
       );
 
     const userId =
@@ -78,6 +94,8 @@ export async function authRequired(
       id: user.id,
       email: user.email,
       username: user.username,
+      firstName: user.firstName,
+      lastName: user.lastName,
       role:
         String(user.role || "")
           .trim()

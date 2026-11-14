@@ -18,19 +18,19 @@ import { useAuth } from "../src/features/auth/hooks/useAuth";
 
 export default function LoginScreen() {
   const { login } = useAuth();
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const canSubmit = email.trim().length > 0 && password.length > 0 && !loading;
+  const canSubmit = username.trim().length > 0 && password.length > 0 && !loading;
 
   async function handleLogin() {
     if (!canSubmit) return;
 
     try {
       setLoading(true);
-      await login({ email: email.trim(), password });
+      await login({ username: username.trim().toLowerCase(), password });
       router.replace("/");
     } catch (error) {
       Alert.alert("Login Failed", error?.message || "Unable to login");
@@ -60,20 +60,20 @@ export default function LoginScreen() {
           <Text style={styles.subtitle}>Sign in to your REAL portfolio, broker evidence, and Coach G journey.</Text>
 
           <View style={styles.formCard}>
-            <Text style={styles.label}>Email</Text>
+            <Text style={styles.label}>Username</Text>
             <TextInput
-              accessibilityLabel="Email"
-              placeholder="name@example.com"
+              accessibilityLabel="Username"
+              placeholder="Enter your username"
               placeholderTextColor="#64748b"
               selectionColor="#08A9E6"
               autoCapitalize="none"
               autoCorrect={false}
-              autoComplete="email"
-              textContentType="emailAddress"
-              keyboardType="email-address"
+              autoComplete="username"
+              textContentType="username"
+              keyboardType="default"
               returnKeyType="next"
-              value={email}
-              onChangeText={setEmail}
+              value={username}
+              onChangeText={setUsername}
               style={styles.input}
             />
 

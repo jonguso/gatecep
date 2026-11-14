@@ -205,6 +205,88 @@ export function AuthProvider({ children }) {
     return await registerUser(payload);
   }
 
+  async function loginRegisteredInvestor(
+    credentials,
+    registeredUser
+  ) {
+    const expectedId = String(
+      registeredUser?.id || ""
+    ).trim();
+
+    const expectedRole = String(
+      registeredUser?.role || ""
+    ).trim().toUpperCase();
+
+    if (!expectedId || expectedRole !== "USER") {
+      throw new Error(
+        "REGISTERED_INVESTOR_IDENTITY_REQUIRED"
+      );
+    }
+
+    const previousUserId =
+      await getStoredAuthUserId();
+
+    const previousToken =
+      await getStoredAccessToken();
+
+    if (previousUserId || previousToken) {
+      throw new Error(
+        "REGISTRATION_REQUIRES_SIGNED_OUT_SESSION"
+      );
+    }
+
+    let result;
+
+    try {
+      result = await practiceAuthBridge.login(
+        credentials,
+        {
+          userId: expectedId,
+          role: "USER"
+        }
+      );
+    } catch (error) {
+      if (
+        practiceAuthBridge.status()?.state ===
+        "RECOVERY_REQUIRED"
+      ) {
+        try {
+          await practiceAuthBridge.recover();
+        } catch (recoveryError) {
+          console.warn(
+            "Registration authentication recovery deferred:",
+            recoveryError?.message || recoveryError
+          );
+        }
+      }
+
+      throw error;
+    }
+
+    setAccessToken(result.accessToken);
+    setUser(result.user);
+
+    try {
+      await recoverAuthenticatedBrokerCache();
+    } catch (error) {
+      console.warn(
+        "Broker cache restoration skipped after registration:",
+        error?.message || error
+      );
+    }
+
+    try {
+      await restorePortfolioFromCloud();
+    } catch (error) {
+      console.warn(
+        "Portfolio restoration skipped after registration:",
+        error?.message || error
+      );
+    }
+
+    return result;
+  }
+
   async function logout() {
     await practiceAuthBridge.logout();
 
@@ -224,6 +306,7 @@ export function AuthProvider({ children }) {
           Boolean(accessToken && user),
         login,
         register,
+        loginRegisteredInvestor,
         logout,
         restoreSession
       }}

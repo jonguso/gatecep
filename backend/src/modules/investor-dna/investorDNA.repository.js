@@ -6,10 +6,10 @@ export async function saveInvestorDNA(userId, record) {
   const existing = dnaStore.get(userId);
 
   const saved = {
-    id: existing?.id || `DNA-${userId}`,
-    userId,
     ...existing,
     ...record,
+    id: existing?.id || `DNA-${userId}`,
+    userId,
     createdAt: existing?.createdAt || now,
     updatedAt: now
   };
