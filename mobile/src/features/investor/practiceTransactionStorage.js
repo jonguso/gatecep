@@ -17,7 +17,8 @@ const ALLOWED_KEYS = new Set([
   "practicePortfolio",
   "practiceSimulatedTrades",
   "practiceFundingEvents",
-  "practicePendingFundingIntent"
+  "practicePendingFundingIntent",
+  "practiceCorporateActionProjections"
 ]);
 
 export function withPracticeTransactionStorage(

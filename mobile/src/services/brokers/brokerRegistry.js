@@ -1,8 +1,8 @@
 export const BROKER_REGISTRY = [
   {
-    id: "GATECEP_PRACTICE",
-    name: "GateCEP Broker",
-    shortName: "GateCEP",
+    id: "GDB",
+    name: "GateCEP Demo Broker",
+    shortName: "GDB",
     adapter: "simulation",
     status: "ACTIVE",
     apiMode: "PRACTICE",
@@ -55,10 +55,11 @@ export const BROKER_REGISTRY = [
   }
 ];
 
-export function findBrokerById(id = "GATECEP_PRACTICE") {
+export function findBrokerById(id) {
   const raw = String(id || "").trim().toUpperCase();
 
   const canonicalId = [
+    "GDB",
     "SIM",
     "GATECEP-DEMO",
     "GATECEP DEMO",
@@ -67,7 +68,7 @@ export function findBrokerById(id = "GATECEP_PRACTICE") {
     "GATECEP BROKER",
     "SIMULATION BROKER"
   ].includes(raw)
-    ? "GATECEP_PRACTICE"
+    ? "GDB"
     : raw;
 
   return (

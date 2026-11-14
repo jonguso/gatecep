@@ -1,12 +1,12 @@
 export const BROKERS = [
   {
-    id: "gatecep-demo",
-    code: "GATECEP-DEMO",
-    name: "GateCEP Demo",
-    bestFor: "Paper trading, portfolio import, and AI coaching",
+    id: "GDB",
+    code: "GDB",
+    name: "GateCEP Demo Broker",
+    bestFor: "Virtual Practice trading and AI coaching",
     type: "demo",
     supportsTrading: true,
-    supportsImport: true,
+    supportsImport: false,
     recommended: true
   },
   {

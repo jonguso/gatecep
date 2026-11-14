@@ -116,7 +116,7 @@ assert.doesNotMatch(
 
 assert.match(
   handler,
-  /if\s*\(\s*isRealExecution\s*\|\|\s*queuedOrders\.length\s*===\s*0\s*\)/,
+  /if\s*\(\s*isRealExecution\s*\|\|\s*\(\s*queuedOrders\.length\s*===\s*0\s*&&\s*resumablePracticeOrders\.length\s*===\s*0\s*\)\s*\)/,
   "queued continuation must fail closed outside queued Practice execution"
 );
 

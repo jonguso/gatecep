@@ -10,6 +10,8 @@ import {
 import { router, useFocusEffect } from "expo-router";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
+import { userGetItem } from "../src/services/auth/userStorage";
+import { isClosedOrder } from "../src/trade/orderLifecycle";
 import {
   clearTradeBasket,
   loadTradeBasket,
@@ -42,39 +44,93 @@ export default function TradeBasket() {
     return items.reduce((sum, item) => sum + Number(item.amount || 0), 0);
   }, [items]);
 
-  async function removeItem(itemId) {
-    const nextItems = items.filter((item) => item.id !== itemId);
+  async function assertBasketEditable() {
+    const raw = await userGetItem("activeBasketExecution");
 
-    if (!nextItems.length) {
-      await clearBasket();
-      return;
+    if (!raw) return true;
+
+    let execution;
+
+    try {
+      execution = JSON.parse(raw);
+    } catch {
+      throw new Error("OMS_EXECUTION_UNREADABLE");
     }
 
-    const nextBasket = {
-      ...basket,
-      items: nextItems,
-      updatedAt: new Date().toISOString()
-    };
+    if (
+      !execution ||
+      !Array.isArray(execution.orders) ||
+      !execution.orders.length
+    ) {
+      throw new Error("OMS_EXECUTION_UNREADABLE");
+    }
 
-    await saveTradeBasket(
-      nextItems,
-      basket?.source || "COACH_G",
-      {
-        executionMode: basket?.executionMode || "PRACTICE",
-        brokerId:
-          basket?.brokerId ||
-          ((basket?.executionMode || "PRACTICE") === "PRACTICE"
-            ? "GATECEP_PRACTICE"
-            : null),
-        brokerAccountId: basket?.brokerAccountId || null
-      }
+    if (
+      execution.orders.some(
+        (order) => !isClosedOrder(order?.status)
+      )
+    ) {
+      throw new Error("ACTIVE_EXECUTION_BASKET_EDIT_FORBIDDEN");
+    }
+
+    return true;
+  }
+
+  function showBasketEditError(error) {
+    Alert.alert(
+      "Basket Editing Unavailable",
+      error?.message === "ACTIVE_EXECUTION_BASKET_EDIT_FORBIDDEN"
+        ? "An existing order execution is not fully closed. Complete or resolve those orders before editing this basket."
+        : "The order execution state could not be verified. Basket editing is blocked to protect existing orders."
     );
-    setBasket(nextBasket);
+  }
+
+  async function removeItem(itemId) {
+    try {
+      await assertBasketEditable();
+
+      const nextItems = items.filter(
+        (item) => item.id !== itemId
+      );
+
+      if (nextItems.length === items.length) {
+        return;
+      }
+
+      if (!nextItems.length) {
+        await clearTradeBasket();
+        setBasket(null);
+        return;
+      }
+
+      const saved = await saveTradeBasket(
+        nextItems,
+        basket?.source || "COACH_G",
+        {
+          executionMode,
+          brokerId:
+            executionMode === "PRACTICE"
+              ? "GDB"
+              : basket?.brokerId || null,
+          brokerAccountId:
+            basket?.brokerAccountId || null
+        }
+      );
+
+      setBasket(saved);
+    } catch (error) {
+      showBasketEditError(error);
+    }
   }
 
   async function clearBasket() {
-    await clearTradeBasket();
-    setBasket(null);
+    try {
+      await assertBasketEditable();
+      await clearTradeBasket();
+      setBasket(null);
+    } catch (error) {
+      showBasketEditError(error);
+    }
   }
 
   function sendToTrade() {

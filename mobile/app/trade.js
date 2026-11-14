@@ -1178,7 +1178,7 @@ export default function Trade() {
           {
             executionMode: "PRACTICE",
             brokerId:
-              "GATECEP_PRACTICE"
+              "GDB"
           }
         );
 

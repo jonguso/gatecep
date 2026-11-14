@@ -27,6 +27,7 @@ export function getBrokerAdapter(brokerId) {
   const normalizedId = requestedId.toUpperCase();
 
   const practiceAliases = new Set([
+    "GDB",
     "GATECEP_PRACTICE",
     "GATECEP-DEMO",
     "GATECEP DEMO",

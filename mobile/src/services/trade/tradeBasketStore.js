@@ -19,15 +19,22 @@ export async function saveTradeBasket(
       ? EXECUTION_MODE.REAL
       : EXECUTION_MODE.PRACTICE;
 
+  if (
+    normalizedExecutionMode === EXECUTION_MODE.PRACTICE &&
+    brokerId != null &&
+    String(brokerId).trim().toUpperCase() !== "GDB"
+  ) {
+    throw new Error("GDB_CANONICAL_ID_REQUIRED");
+  }
+
   const basket = {
     id: `BASKET-${Date.now()}`,
     source,
     executionMode: normalizedExecutionMode,
     brokerId:
-      brokerId ||
       (normalizedExecutionMode === EXECUTION_MODE.PRACTICE
-        ? "GATECEP_PRACTICE"
-        : null),
+        ? "GDB"
+        : brokerId || null),
     brokerAccountId: brokerAccountId || null,
     status: "DRAFT",
     createdAt: new Date().toISOString(),

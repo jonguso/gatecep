@@ -618,25 +618,9 @@ export default function PracticePortfolio() {
        */
 
       /*
-       * ------------------------------------------------------
-       * TEMPORARY GLOBAL LEGACY COMPATIBILITY
-       * ------------------------------------------------------
-       *
-       * Keep these until the remaining old screens have been
-       * migrated completely to userStorage.
+       * R82C — Practice creation must not write
+       * global portfolio or broker-upload evidence.
        */
-
-      await AsyncStorage.setItem(
-        "gatecepManualPortfolio",
-        JSON.stringify(
-          practiceHoldings
-        )
-      );
-
-      await AsyncStorage.setItem(
-        "gatecepStatementUploaded",
-        "true"
-      );
 
       /*
        * Immediately update component state.

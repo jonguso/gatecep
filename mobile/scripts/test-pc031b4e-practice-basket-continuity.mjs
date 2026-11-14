@@ -34,7 +34,7 @@ const basketStore = fs.readFileSync(
 
 assert.match(
   coach,
-  /saveTradeBasket\([\s\S]*?"COACH_G_SIMULATION"[\s\S]*?executionMode:\s*"PRACTICE"[\s\S]*?brokerId:\s*"GATECEP_PRACTICE"/,
+  /saveTradeBasket\([\s\S]*?"COACH_G_SIMULATION"[\s\S]*?executionMode:\s*"PRACTICE"[\s\S]*?brokerId:\s*"GDB"/,
   "Coach G must save an explicit Practice basket"
 );
 
@@ -107,20 +107,20 @@ assert.match(
 
 assert.match(
   executionStore,
-  /basket\.brokerId[\s\S]*?"GATECEP_PRACTICE"/,
+  /newExecutionMode[\s\S]*?"GDB"/,
   "Practice execution must preserve/default Practice broker identity"
 );
 
 
 assert.match(
   executionStore,
-  /brokerName:[\s\S]*?item\.brokerName[\s\S]*?"GateCEP Broker"/,
+  /brokerName:[\s\S]*?newExecutionMode[\s\S]*?"GateCEP Demo Broker"/,
   "Initial Practice REVIEW orders must carry GateCEP Broker display identity"
 );
 
 assert.match(
   executionStore,
-  /brokerName:[\s\S]*?basket\.brokerName[\s\S]*?"GateCEP Broker"/,
+  /brokerName:[\s\S]*?newExecutionMode[\s\S]*?"GateCEP Demo Broker"/,
   "Initial Practice execution must carry GateCEP Broker display identity"
 );
 
@@ -158,7 +158,7 @@ console.log(
   "PASS — Coach G Practice basket creates a fresh execution from the newly saved canonical basket."
 );
 console.log(
-  "PASS — Practice execution preserves PRACTICE mode and GATECEP_PRACTICE broker evidence."
+  "PASS — Practice execution preserves PRACTICE mode and GDB broker evidence."
 );
 console.log(
   "PASS — REVIEW orders remain visible and cannot masquerade as an empty completed execution."
@@ -167,7 +167,7 @@ console.log(
   "PASS — Practice basket and execution remain user-scoped."
 );
 console.log(
-  "PASS — Practice REVIEW orders and execution carry GateCEP Broker simulation identity without requiring a REAL broker connection."
+  "PASS — Practice REVIEW orders and execution carry GateCEP Demo Broker simulation identity without requiring a REAL broker connection."
 );
 console.log(
   "PASS — queued Practice orders retain a visible continuation path to canonical Queue Manager."

@@ -504,7 +504,7 @@ export default function FirstTrade() {
       "FIRST_TRADE_PRACTICE",
       {
         executionMode: "PRACTICE",
-        brokerId: "GATECEP_PRACTICE"
+        brokerId: "GDB"
       }
     );
 

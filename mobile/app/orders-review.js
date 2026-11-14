@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -45,6 +45,48 @@ export default function OrdersReview() {
   const [brokerEligibility, setBrokerEligibility] = useState({});
   const [brokerEligibilityLoading, setBrokerEligibilityLoading] = useState(false);
   const [practiceFundingFeedback, setPracticeFundingFeedback] = useState(null);
+  const practiceExecutionLock = useRef(false);
+  const [practiceExecutionBusy, setPracticeExecutionBusy] = useState(false);
+
+  async function runGuardedPracticeAction(work) {
+    if (practiceExecutionLock.current) {
+      return;
+    }
+
+    practiceExecutionLock.current = true;
+    setPracticeExecutionBusy(true);
+
+    try {
+      return await work();
+    } finally {
+      practiceExecutionLock.current = false;
+      setPracticeExecutionBusy(false);
+    }
+  }
+
+  function showPracticeExecutionFeedback(
+    title,
+    message,
+    actions = [],
+    required = 0
+  ) {
+    if (Platform.OS === "web") {
+      setPracticeFundingFeedback({
+        title,
+        message,
+        required: Number(required || 0),
+        showFunds: actions.some(
+          action => action.text === "Open Practice Funds"
+        ),
+        showQueueManager: actions.some(
+          action => action.text === "Queue Manager"
+        )
+      });
+      return;
+    }
+
+    Alert.alert(title, message, actions);
+  }
 
   useFocusEffect(
     useCallback(() => {
@@ -90,6 +132,17 @@ export default function OrdersReview() {
   const queuedOrders = orders.filter(
     (order) => order.status === ORDER_STATUS.QUEUED
   );
+
+  const resumablePracticeOrders = isRealExecution
+    ? []
+    : orders.filter((order) =>
+        [
+          ORDER_STATUS.ROUTED,
+          ORDER_STATUS.BROKER_SELECTED,
+          ORDER_STATUS.BROKER_RECEIVED,
+          ORDER_STATUS.PARTIAL_FILL
+        ].includes(order.status)
+      );
 
   const reviewOrders = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -369,6 +422,8 @@ export default function OrdersReview() {
                 ? `Add KES ${money(required)} to Practice Funds before preparing ${order.symbol || "this order"}. The order remains in Review.`
                 : "Current Practice cash cannot fund the prepared Practice orders. The order remains in Review.",
             required
+          ,
+            showFunds: true
           });
 
           return;
@@ -420,6 +475,8 @@ export default function OrdersReview() {
                 ? `Add KES ${money(explanatoryRequired)} to Practice Funds before preparing ${order.symbol || "this order"}. The order remains in Review.`
                 : "Current Practice cash cannot fund this prepared Practice batch. The order remains in Review.",
             required: explanatoryRequired
+          ,
+            showFunds: true
           });
 
           return;
@@ -459,6 +516,7 @@ export default function OrdersReview() {
    * - REAL retains its existing post-queue route
    */
   async function executeConfirmedHandoff() {
+    const performConfirmedHandoff = async () => {
     /*
      * PC-031B4M7C5D7F3
      *
@@ -489,7 +547,7 @@ export default function OrdersReview() {
               funding?.additionalCashRequired || 0
             );
 
-          Alert.alert(
+          showPracticeExecutionFeedback(
             "Practice Funds Required",
             required > 0
               ? `Add KES ${money(required)} to Practice Funds before submitting this basket. No Practice order has been queued, routed, or filled.`
@@ -504,7 +562,7 @@ export default function OrdersReview() {
                   )
               }
             ]
-          );
+          , required);
 
           return;
         }
@@ -520,7 +578,7 @@ export default function OrdersReview() {
           error?.code === "INSUFFICIENT_PRACTICE_CASH" ||
           required > 0
         ) {
-          Alert.alert(
+          showPracticeExecutionFeedback(
             "Practice Funds Required",
             required > 0
               ? `Add KES ${money(required)} to Practice Funds before submitting this basket. No Practice order has been queued, routed, or filled.`
@@ -535,12 +593,12 @@ export default function OrdersReview() {
                   )
               }
             ]
-          );
+          , required);
 
           return;
         }
 
-        Alert.alert(
+        showPracticeExecutionFeedback(
           "Practice Funding Check Unavailable",
           error?.message ||
             "GateCEP could not verify Practice funding. No Practice order has been queued, routed, or filled."
@@ -615,7 +673,7 @@ export default function OrdersReview() {
         error?.code === "INSUFFICIENT_PRACTICE_CASH" ||
         required > 0
       ) {
-        Alert.alert(
+        showPracticeExecutionFeedback(
           "Practice Funds Required",
           required > 0
             ? `Practice cash changed before settlement. Add KES ${money(required)} and resume the persisted Practice execution.`
@@ -633,12 +691,12 @@ export default function OrdersReview() {
                 )
             }
           ]
-        );
+        , required);
 
         return;
       }
 
-      Alert.alert(
+      showPracticeExecutionFeedback(
         "Practice Execution Paused",
         error?.message ||
           "The Practice execution stopped at its last persisted state. It has not been marked complete. Open Queue Manager to inspect or resume it.",
@@ -650,6 +708,11 @@ export default function OrdersReview() {
         ]
       );
     }
+
+    };
+    return isRealExecution
+      ? performConfirmedHandoff()
+      : runGuardedPracticeAction(performConfirmedHandoff);
   }
 
   /*
@@ -671,7 +734,14 @@ export default function OrdersReview() {
    *   funding check -> canonical settlement -> FILLED.
    */
   async function continueQueuedPracticeExecution() {
-    if (isRealExecution || queuedOrders.length === 0) {
+    const performQueuedContinuation = async () => {
+    if (
+      isRealExecution ||
+      (
+        queuedOrders.length === 0 &&
+        resumablePracticeOrders.length === 0
+      )
+    ) {
       return;
     }
 
@@ -717,7 +787,7 @@ export default function OrdersReview() {
           "INSUFFICIENT_PRACTICE_CASH" ||
         required > 0
       ) {
-        Alert.alert(
+        showPracticeExecutionFeedback(
           "Practice Funds Required",
           required > 0
             ? `Practice cash changed before settlement. Add KES ${money(required)} and continue the persisted Practice execution.`
@@ -738,12 +808,12 @@ export default function OrdersReview() {
                 )
             }
           ]
-        );
+        , required);
 
         return;
       }
 
-      Alert.alert(
+      showPracticeExecutionFeedback(
         "Practice Execution Paused",
         error?.message ||
           "The Practice execution remains at its last persisted OMS state. It has not been marked complete.",
@@ -758,6 +828,9 @@ export default function OrdersReview() {
         ]
       );
     }
+
+    };
+    return runGuardedPracticeAction(performQueuedContinuation);
   }
 
   async function prepareHandoff() {
@@ -909,6 +982,31 @@ export default function OrdersReview() {
         </View>
       ) : null}
 
+      {!isRealExecution &&
+      resumablePracticeOrders.length > 0 ? (
+        <View style={{ marginTop: 12, marginBottom: 12 }}>
+          <Text style={styles.subtitle}>
+            {resumablePracticeOrders.length} Practice order
+            {resumablePracticeOrders.length === 1 ? "" : "s"}
+            {" "}can resume from persisted OMS state.
+          </Text>
+          <Pressable
+            style={[
+              styles.primary,
+              practiceExecutionBusy && styles.disabledButton
+            ]}
+            disabled={practiceExecutionBusy}
+            onPress={continueQueuedPracticeExecution}
+          >
+            <Text style={styles.primaryText}>
+              {practiceExecutionBusy
+                ? "Practice Execution Running…"
+                : "Resume Practice Execution"}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <View style={styles.summaryCard}>
         <Metric label="Review Orders" value={String(reviewOrders.length)} />
         <Metric label="Basket Orders" value={String(orders.length)} />
@@ -934,6 +1032,18 @@ export default function OrdersReview() {
           ) : null}
 
           <View style={styles.practiceFundingFeedbackActions}>
+            {practiceFundingFeedback.showQueueManager ? (
+              <Pressable
+                style={styles.practiceFundingFeedbackButton}
+                onPress={() => router.push("/queue-manager")}
+              >
+                <Text style={styles.practiceFundingFeedbackButtonText}>
+                  Queue Manager
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {practiceFundingFeedback.showFunds ? (
             <Pressable
               style={styles.practiceFundingFeedbackButton}
               onPress={() => {
@@ -954,6 +1064,7 @@ export default function OrdersReview() {
                 Open Practice Funds
               </Text>
             </Pressable>
+            ) : null}
 
             <Pressable
               style={styles.practiceFundingDismissButton}
@@ -1039,9 +1150,15 @@ export default function OrdersReview() {
         <Pressable
           style={[
             styles.primary,
-            queuedOrders.length === 0 && styles.disabledButton
+            (queuedOrders.length === 0 ||
+              resumablePracticeOrders.length > 0 ||
+              practiceExecutionBusy) && styles.disabledButton
           ]}
-          disabled={queuedOrders.length === 0}
+          disabled={
+            queuedOrders.length === 0 ||
+            resumablePracticeOrders.length > 0 ||
+            practiceExecutionBusy
+          }
           onPress={continueQueuedPracticeExecution}
         >
           <Text style={styles.primaryText}>

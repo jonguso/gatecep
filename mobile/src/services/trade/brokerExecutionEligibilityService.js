@@ -14,6 +14,7 @@ function upper(value) {
 
 function isPracticeBrokerIdentity(value = "") {
   return [
+    "GDB",
     "GATECEP_PRACTICE",
     "GATECEP PRACTICE",
     "GATECEP BROKER",

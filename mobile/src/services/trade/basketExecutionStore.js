@@ -210,6 +210,32 @@ export async function createBasketExecution({ forceNew = false } = {}) {
     return null;
   }
 
+  const newExecutionMode =
+    canonicalExecutionMode(
+      basket.executionMode || "PRACTICE"
+    );
+
+  if (newExecutionMode === "PRACTICE") {
+    const basketBrokerId =
+      String(basket.brokerId || "").trim().toUpperCase();
+
+    const hasNonCanonicalItem =
+      basket.items.some(
+        (item) =>
+          item.brokerId != null &&
+          String(item.brokerId).trim().toUpperCase() !== "GDB"
+      );
+
+    if (
+      basketBrokerId !== "GDB" ||
+      hasNonCanonicalItem
+    ) {
+      const error = new Error("GDB_CANONICAL_ID_REQUIRED");
+      error.code = "GDB_CANONICAL_ID_REQUIRED";
+      throw error;
+    }
+  }
+
   const now = new Date().toISOString();
 
   const orders = basket.items.map((item, index) =>
@@ -230,16 +256,13 @@ export async function createBasketExecution({ forceNew = false } = {}) {
           : null,
       executionMode: basket.executionMode || "PRACTICE",
       brokerId:
-        item.brokerId ||
-        basket.brokerId ||
-        ((basket.executionMode || "PRACTICE") === "PRACTICE"
-          ? "GATECEP_PRACTICE"
-          : null),
+        newExecutionMode === "PRACTICE"
+          ? "GDB"
+          : item.brokerId || basket.brokerId || null,
       brokerName:
-          item.brokerName ||
-          ((basket.executionMode || "PRACTICE") === "PRACTICE"
-            ? "GateCEP Broker"
-            : null),
+        newExecutionMode === "PRACTICE"
+          ? "GateCEP Demo Broker"
+          : item.brokerName || null,
         brokerAccountId: item.brokerAccountId || basket.brokerAccountId || null,
       status: ORDER_STATUS.REVIEW,
       message: "Pending review before queue",
@@ -254,15 +277,13 @@ export async function createBasketExecution({ forceNew = false } = {}) {
     source: basket.source || "COACH_G",
     executionMode: basket.executionMode || "PRACTICE",
     brokerId:
-      basket.brokerId ||
-      ((basket.executionMode || "PRACTICE") === "PRACTICE"
-        ? "GATECEP_PRACTICE"
-        : null),
+      newExecutionMode === "PRACTICE"
+        ? "GDB"
+        : basket.brokerId || null,
     brokerName:
-        basket.brokerName ||
-        ((basket.executionMode || "PRACTICE") === "PRACTICE"
-          ? "GateCEP Broker"
-          : null),
+      newExecutionMode === "PRACTICE"
+        ? "GateCEP Demo Broker"
+        : basket.brokerName || null,
       brokerAccountId: basket.brokerAccountId || null,
     status: ORDER_STATUS.REVIEW,
     createdAt: now,
@@ -657,6 +678,7 @@ function isPracticeBrokerIdentity(value = "") {
   const raw = String(value || "").trim().toUpperCase();
 
   return [
+    "GDB",
     "GATECEP_PRACTICE",
     "GATECEP PRACTICE",
     "GATECEP BROKER",
@@ -729,28 +751,63 @@ export async function routeExecutionOrderByMode(orderId) {
   );
 
   if (executionMode === "PRACTICE") {
-    const now = new Date().toISOString();
+    const routingStatus =
+      String(order?.status || "").toUpperCase();
 
-    await routeExecutionOrder(orderId, {
-      id: "GATECEP_PRACTICE",
-      name: "GateCEP Broker"
-    });
+    if (routingStatus !== ORDER_STATUS.QUEUED) {
+      const error = new Error(
+        "PRACTICE_ORDER_NOT_READY_FOR_ROUTING"
+      );
+      error.code = "PRACTICE_ORDER_NOT_READY_FOR_ROUTING";
+      error.orderId = order.id;
+      error.status = routingStatus;
+      throw error;
+    }
+
+    const brokerId =
+      String(order?.brokerId || "").trim().toUpperCase();
+
+    if (brokerId !== "GDB") {
+      const error = new Error(
+        "GDB_CANONICAL_ID_REQUIRED"
+      );
+      error.code = "GDB_CANONICAL_ID_REQUIRED";
+      error.orderId = order.id;
+      throw error;
+    }
+
+    if (
+      order.brokerOrderId ||
+      order.brokerReceivedAt ||
+      order.submittedAt ||
+      order.adapterResponse
+    ) {
+      const error = new Error(
+        "PRACTICE_ROUTING_EVIDENCE_ALREADY_EXISTS"
+      );
+      error.code = "PRACTICE_ROUTING_EVIDENCE_ALREADY_EXISTS";
+      error.orderId = order.id;
+      throw error;
+    }
+
+    const now = new Date().toISOString();
+    const brokerName = "GateCEP Demo Broker";
 
     return await updateExecutionOrder(orderId, {
       executionMode: "PRACTICE",
-      brokerId: "GATECEP_PRACTICE",
-      brokerName: "GateCEP Broker",
+      brokerId: "GDB",
+      brokerName,
       brokerOrderId: `PRACTICE-${Date.now()}-${order.symbol}`,
       brokerStatus: "PRACTICE_RECEIVED",
       status: ORDER_STATUS.BROKER_RECEIVED,
-      message: "GateCEP Broker received the Practice order.",
+      message: "GateCEP Demo Broker received the Practice order.",
       submittedAt: now,
       brokerReceivedAt: now,
       adapterResponse: {
         ok: true,
         isPractice: true,
-        brokerId: "GATECEP_PRACTICE",
-        brokerName: "GateCEP Broker",
+        brokerId: "GDB",
+        brokerName,
         status: "PRACTICE_RECEIVED",
         submittedAt: now,
         receivedAt: now
@@ -1515,7 +1572,42 @@ export async function deleteExecutionOrder(orderId) {
 
   if (!execution) return null;
 
-  const orders = execution.orders.filter((order) => order.id !== orderId);
+  const order = (execution.orders || []).find(
+    (item) => item.id === orderId
+  );
+
+  if (!order) {
+    const error = new Error("EXECUTION_ORDER_NOT_FOUND");
+    error.code = "EXECUTION_ORDER_NOT_FOUND";
+    throw error;
+  }
+
+  /*
+   * R92D5I-R36F2:
+   * Only review-stage orders may be deleted.
+   * QUEUED and later orders require canonical lifecycle handling.
+   * This check is not an OMS concurrency lock.
+   */
+  const deletableStatuses = [
+    ORDER_STATUS.DRAFT,
+    ORDER_STATUS.REVIEW,
+    ORDER_STATUS.PENDING
+  ];
+
+  if (!deletableStatuses.includes(order.status)) {
+    const error = new Error(
+      "EXECUTION_ORDER_DELETE_STATUS_FORBIDDEN"
+    );
+    error.code =
+      "EXECUTION_ORDER_DELETE_STATUS_FORBIDDEN";
+    error.orderId = order.id;
+    error.status = order.status;
+    throw error;
+  }
+
+  const orders = execution.orders.filter(
+    (item) => item.id !== orderId
+  );
 
   return await saveBasketExecution({
     ...execution,

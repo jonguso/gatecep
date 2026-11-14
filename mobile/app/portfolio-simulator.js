@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Alert,
   Pressable,
@@ -8,12 +8,10 @@ import {
   TextInput,
   View
 } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { router } from "expo-router";
-import {
-  userGetItem,
-  userSetItem
-} from "../src/services/auth/userStorage";
+import { useAuth } from "../src/features/auth/hooks/useAuth";
+import { getPracticeAdmissionRuntimeStatus } from "../src/features/investor/practiceAdmissionRuntime";
+import { readPracticeSimulatorPortfolio, savePracticeSimulatorScenario } from "../src/features/investor/practiceSimulatorScenarioService";
 
 const scenarios = [
   { key: "market_drop", title: "Market Drops 10%", growthRate: -10, monthly: 0 },
@@ -25,96 +23,233 @@ const scenarios = [
 ];
 
 export default function PortfolioSimulator() {
-  const [holdings, setHoldings] = useState([]);
-  const [cash, setCash] = useState(0);
+  const { user, loading: authLoading, isAuthenticated } = useAuth();
+  const ownerId = user?.id || null;
+  const activeOwner = typeof ownerId === "string"
+    ? ownerId.trim().toLowerCase()
+    : null;
+
+  const [snapshot, setSnapshot] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [loadingPortfolio, setLoadingPortfolio] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [selectedScenario, setSelectedScenario] = useState(scenarios[1]);
   const [months, setMonths] = useState("12");
   const [customMonthly, setCustomMonthly] = useState("");
   const [result, setResult] = useState(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setSnapshot(null);
+    setResult(null);
+    setLoadError(null);
+    setLoadingPortfolio(true);
+
+    if (authLoading) {
+      return () => { cancelled = true; };
+    }
+
+    if (!isAuthenticated || !activeOwner) {
+      setLoadError("An authenticated investor account is required.");
+      setLoadingPortfolio(false);
+      return () => { cancelled = true; };
+    }
+
+    async function load() {
+      try {
+        const admission = getPracticeAdmissionRuntimeStatus();
+
+        if (
+          admission.state !== "READY" ||
+          admission.activeOwner !== activeOwner ||
+          admission.transitioning ||
+          admission.pendingAuthIntents !== 0
+        ) {
+          throw new Error("Practice session is not ready.");
+        }
+
+        const next = await readPracticeSimulatorPortfolio(activeOwner);
+
+        if (!cancelled) {
+          setSnapshot(next);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setLoadError(
+            error?.message || "Unable to load Practice Portfolio."
+          );
+        }
+      } finally {
+        if (!cancelled) setLoadingPortfolio(false);
+      }
+    }
+
     load();
-  }, []);
+    return () => { cancelled = true; };
+  }, [activeOwner, authLoading, isAuthenticated]);
 
-  async function load() {
-    const portfolioRaw = await userGetItem("ManualPortfolio");
-    const cashRaw = userGetItem("availableCash");
+  const admissionStatus = getPracticeAdmissionRuntimeStatus();
 
-    if (portfolioRaw) {
-      setHoldings(JSON.parse(portfolioRaw));
-    }
+  const admissionOwnerMatches =
+    admissionStatus.state === "READY" &&
+    admissionStatus.activeOwner === activeOwner &&
+    !admissionStatus.transitioning &&
+    admissionStatus.pendingAuthIntents === 0;
 
-    if (cashRaw) {
-      setCash(Number(cashRaw || 0));
-    }
+  const ownerMatches =
+    !authLoading &&
+    isAuthenticated &&
+    !!snapshot &&
+    !!activeOwner &&
+    snapshot.ownerId === activeOwner &&
+    admissionOwnerMatches;
+
+  const holdings = ownerMatches ? snapshot.holdings : [];
+  const cash = ownerMatches ? snapshot.cash : 0;
+  const portfolioValue = ownerMatches ? snapshot.portfolioValue : 0;
+  const startingValue = ownerMatches ? snapshot.startingValue : 0;
+
+  function sessionReady() {
+    if (
+      authLoading ||
+      !isAuthenticated ||
+      !ownerMatches ||
+      loadingPortfolio ||
+      loadError
+    ) return false;
+
+    const admission = getPracticeAdmissionRuntimeStatus();
+
+    return (
+      admission.state === "READY" &&
+      admission.activeOwner === activeOwner &&
+      !admission.transitioning &&
+      admission.pendingAuthIntents === 0
+    );
   }
 
-  const portfolioValue = useMemo(() => {
-    return holdings.reduce(
-      (sum, item) => sum + Number(item.marketValue || item.value || 0),
-      0
-    );
-  }, [holdings]);
-
-  const startingValue = portfolioValue + Number(cash || 0);
-
   function runScenario() {
-    const duration = Number(months || 0);
-
-    if (!duration || duration <= 0) {
-      Alert.alert("Invalid Period", "Enter number of months.");
+    if (!sessionReady()) {
+      Alert.alert("Practice Portfolio", "Practice session is not ready.");
       return;
     }
 
-    const monthly =
-      customMonthly !== ""
-        ? Number(customMonthly || 0)
-        : Number(selectedScenario.monthly || 0);
+    const durationText = months.trim();
+    const duration = Number(durationText);
 
-    const annualRate = Number(selectedScenario.growthRate || 0) / 100;
-    const monthlyRate = annualRate / 12;
+    if (
+      !durationText ||
+      !Number.isInteger(duration) ||
+      duration < 1 ||
+      duration > 600
+    ) {
+      Alert.alert("Invalid Period", "Enter 1 to 600 whole months.");
+      return;
+    }
+
+    const monthly = customMonthly.trim() !== ""
+      ? Number(customMonthly.trim())
+      : Number(selectedScenario.monthly);
+
+    if (!Number.isFinite(monthly) || monthly < 0) {
+      Alert.alert(
+        "Invalid Contribution",
+        "Enter a non-negative monthly amount."
+      );
+      return;
+    }
+
+    const annualRate = Number(selectedScenario.growthRate);
+    const monthlyRate = annualRate / 1200;
 
     let projectedPortfolio = portfolioValue;
     let totalContributions = 0;
 
     for (let i = 0; i < duration; i++) {
-      projectedPortfolio = projectedPortfolio * (1 + monthlyRate);
-      projectedPortfolio += monthly;
+      projectedPortfolio =
+        projectedPortfolio * (1 + monthlyRate) + monthly;
       totalContributions += monthly;
+
+      if (
+        !Number.isFinite(projectedPortfolio) ||
+        !Number.isFinite(totalContributions)
+      ) {
+        Alert.alert("Invalid Projection", "Projection exceeds supported limits.");
+        return;
+      }
     }
 
     const projectedTotal = projectedPortfolio + cash;
     const gainLoss = projectedTotal - startingValue - totalContributions;
 
+    if (
+      !Number.isFinite(projectedTotal) ||
+      !Number.isFinite(gainLoss) ||
+      projectedTotal < 0
+    ) {
+      Alert.alert("Invalid Projection", "Projection is invalid.");
+      return;
+    }
+
     setResult({
       scenario: selectedScenario.title,
       months: duration,
       monthly,
-      growthRate: selectedScenario.growthRate,
+      growthRate: annualRate,
       startingValue,
       projectedTotal,
       totalContributions,
-      gainLoss
+      gainLoss,
+      ownerId: activeOwner,
+      portfolioFingerprint: snapshot.portfolioFingerprint
     });
   }
 
   async function saveScenario() {
-    if (!result) {
-      Alert.alert("No Scenario", "Run a scenario first.");
+    if (!result || saving || !sessionReady()) {
+      Alert.alert(
+        "Practice Portfolio",
+        "Run a scenario in an active Practice session."
+      );
       return;
     }
 
-    const raw = await userGetItem("SavedScenarios");
-    const saved = raw ? JSON.parse(raw) : [];
+    if (
+      result.ownerId !== activeOwner ||
+      result.portfolioFingerprint !== snapshot.portfolioFingerprint
+    ) {
+      setResult(null);
+      Alert.alert("Practice Portfolio", "Scenario is out of date.");
+      return;
+    }
 
-    saved.unshift({
-      ...result,
-      savedAt: new Date().toISOString()
-    });
+    setSaving(true);
 
-    await userGetItem("SavedScenarios", JSON.stringify(saved));
+    try {
+      const {
+        ownerId: resultOwner,
+        portfolioFingerprint,
+        ...scenario
+      } = result;
 
-    Alert.alert("Saved", "Scenario saved to your profile.");
+      await savePracticeSimulatorScenario(
+        activeOwner,
+        scenario,
+        portfolioFingerprint
+      );
+
+      if (sessionReady()) {
+        Alert.alert("Saved", "Practice scenario saved.");
+      }
+    } catch (error) {
+      setResult(null);
+      Alert.alert(
+        "Unable to Save",
+        error?.message || "Practice scenario could not be saved."
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -122,9 +257,15 @@ export default function PortfolioSimulator() {
       <Text style={styles.title}>Portfolio Simulator</Text>
 
       <Text style={styles.subtitle}>
-        Test how your portfolio could change under different contribution and market scenarios.
+        Test how your Practice Portfolio could change under different contribution and market scenarios.
       </Text>
 
+      {loadingPortfolio && (
+        <Text style={styles.note}>Loading Practice Portfolio...</Text>
+      )}
+      {!!loadError && (
+        <Text style={styles.note}>{loadError}</Text>
+      )}
       <View style={styles.summaryCard}>
         <Metric label="Portfolio Value" value={`KES ${money(portfolioValue)}`} />
         <Metric label="Cash" value={`KES ${money(cash)}`} />
@@ -164,7 +305,10 @@ export default function PortfolioSimulator() {
         <Text style={styles.label}>Months</Text>
         <TextInput
           value={months}
-          onChangeText={setMonths}
+          onChangeText={value => {
+            setMonths(value);
+            setResult(null);
+          }}
           keyboardType="numeric"
           placeholder="12"
           placeholderTextColor="#64748b"
@@ -174,7 +318,10 @@ export default function PortfolioSimulator() {
         <Text style={styles.label}>Custom Monthly Contribution Optional</Text>
         <TextInput
           value={customMonthly}
-          onChangeText={setCustomMonthly}
+          onChangeText={value => {
+            setCustomMonthly(value);
+            setResult(null);
+          }}
           keyboardType="numeric"
           placeholder="Leave blank to use scenario default"
           placeholderTextColor="#64748b"
@@ -182,7 +329,11 @@ export default function PortfolioSimulator() {
         />
       </View>
 
-      <Pressable style={styles.primary} onPress={runScenario}>
+      <Pressable
+        style={[styles.primary, !ownerMatches && { opacity: 0.45 }]}
+        disabled={!ownerMatches || loadingPortfolio || saving || !!loadError}
+        onPress={runScenario}
+      >
         <Text style={styles.primaryText}>Run Scenario</Text>
       </Pressable>
 
@@ -204,7 +355,11 @@ export default function PortfolioSimulator() {
             This is a planning estimate only. Actual market results will differ.
           </Text>
 
-          <Pressable style={styles.secondary} onPress={saveScenario}>
+          <Pressable
+            style={[styles.secondary, saving && { opacity: 0.45 }]}
+            disabled={saving || !ownerMatches || !!loadError}
+            onPress={saveScenario}
+          >
             <Text style={styles.secondaryText}>Save Preferred Scenario</Text>
           </Pressable>
         </View>

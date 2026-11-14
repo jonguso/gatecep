@@ -182,7 +182,10 @@ export function createTrustedPracticeAuthBridge({
     return canonicalVerifiedUser(response);
   }
 
-  async function login(credentials) {
+  async function login(
+    credentials,
+    expectedIdentity = null
+  ) {
     let verified = null;
     let result = null;
     let token = null;
@@ -196,6 +199,34 @@ export function createTrustedPracticeAuthBridge({
         token = data?.accessToken || data?.token;
 
         verified = await verifyToken(token);
+
+        if (expectedIdentity !== null) {
+          const expectedId = String(
+            expectedIdentity?.userId || ""
+          ).trim().toLowerCase();
+
+          const expectedRole = String(
+            expectedIdentity?.role || ""
+          ).trim().toUpperCase();
+
+          const actualRole = String(
+            verified.user?.role || ""
+          ).trim().toUpperCase();
+
+          if (
+            !expectedId ||
+            verified.owner !== expectedId ||
+            expectedRole !== "USER" ||
+            actualRole !== "USER"
+          ) {
+            const error = new Error(
+              "REGISTERED_INVESTOR_IDENTITY_MISMATCH"
+            );
+            error.code =
+              "REGISTERED_INVESTOR_IDENTITY_MISMATCH";
+            throw error;
+          }
+        }
 
         await commitSession({
           accessToken: token,
