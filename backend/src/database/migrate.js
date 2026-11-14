@@ -1,18 +1,10 @@
-import fs from "fs";
-import path from "path";
-import dotenv from "dotenv";
-import { query } from "./db.js";
+// R77 fail-closed entrypoint. No database module is imported or connected.
+// Future execution requires a separate implementation and explicit authorization.
+import { executeMigrations } from './migrationRunner.js';
 
-dotenv.config();
-
-const dir = path.resolve("src/database/migrations");
-const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-
-for (const file of files) {
-  const sql = fs.readFileSync(path.join(dir, file), "utf8");
-  console.log(`Running migration ${file}`);
-  await query(sql);
+try {
+  await executeMigrations();
+} catch (error) {
+  console.error('MIGRATION_BLOCKED=' + (error?.message || 'UNKNOWN'));
+  process.exitCode = 1;
 }
-
-console.log("Migrations complete");
-process.exit(0);

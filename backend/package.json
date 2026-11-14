@@ -4,7 +4,6 @@
   "type": "module",
   "main": "src/server.js",
   "scripts": {
-    "prestart": "npm run migrate",
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "migrate": "node src/database/migrate.js"
