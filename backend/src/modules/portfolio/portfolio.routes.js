@@ -11,15 +11,11 @@ import {
 
 const router = express.Router();
 
-router.put("/authoritative-snapshot", authRequired, async (req, res) => {
-  try {
-    const accountKey = String(req.body?.brokerAccountKey || "").trim().toUpperCase();
-    const holdings = Array.isArray(req.body?.holdings) ? req.body.holdings : [];
-    const result = await replaceAuthoritativePortfolioSnapshot(req.user.id, accountKey, holdings, req.body?.cashBalance);
-    res.json(result);
-  } catch (error) {
-    res.status(400).json({ ok: false, error: error.message });
-  }
+router.put("/authoritative-snapshot", authRequired, (req, res) => {
+  return res.status(403).json({
+    ok: false,
+    error: "VERIFIED_BROKER_UPLOAD_REQUIRED"
+  });
 });
 
 router.get("/accounts", authRequired, async (req, res) => {
@@ -52,36 +48,11 @@ router.get("/", authRequired, async (req, res) => {
   }
 });
 
-router.post("/", authRequired, async (req, res) => {
-  try {
-    const holdings = Array.isArray(req.body?.holdings)
-      ? req.body.holdings
-      : [req.body];
-
-    const saved = [];
-
-    for (const holding of holdings) {
-      const symbol = String(holding.symbol || "").trim().toUpperCase();
-      const quantity = Number(holding.quantity || 0);
-
-      if (!symbol || symbol === "N/A" || quantity <= 0) {
-        continue;
-      }
-
-      saved.push(await createHolding(req.user.id, holding));
-    }
-
-    res.json({
-      ok: true,
-      count: saved.length,
-      holdings: saved
-    });
-  } catch (error) {
-    res.status(500).json({
-      ok: false,
-      error: error.message
-    });
-  }
+router.post("/", authRequired, (req, res) => {
+  return res.status(403).json({
+    ok: false,
+    error: "DIRECT_REAL_HOLDING_WRITE_DISABLED"
+  });
 });
 
 export default router;

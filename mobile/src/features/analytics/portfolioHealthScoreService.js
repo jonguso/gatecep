@@ -1677,3 +1677,287 @@ export async function loadPortfolioExecutiveClassification() {
 
   return result.classification;
 }
+
+/*
+ * REAL UAT explicit-input portfolio health.
+ * No default portfolio loaders are invoked.
+ */
+export function calculateAuthorizedPortfolioHealthFromInputs({
+  portfolio,
+  riskAssessment,
+  performanceAssessment
+}) {
+  const validScore = value =>
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 100;
+
+  const totalValue =
+    portfolio?.totalValue;
+
+  const availableCash =
+    portfolio?.availableCash;
+
+  const holdingsValue =
+    portfolio?.holdingsValue;
+
+  const validPortfolio =
+    Number.isFinite(totalValue) &&
+    totalValue > 0 &&
+    Number.isFinite(availableCash) &&
+    availableCash >= 0 &&
+    Number.isFinite(holdingsValue) &&
+    holdingsValue >= 0 &&
+    Math.abs(
+      holdingsValue +
+      availableCash -
+      totalValue
+    ) <= 0.02;
+
+  const liquidity = validPortfolio
+    ? calculateLiquidityScore({
+        portfolio
+      })
+    : null;
+
+  const validRisk =
+    riskAssessment?.evidence ===
+      "AUTHORIZED_REAL_PORTFOLIO" &&
+    riskAssessment?.status === "PARTIAL" &&
+    validScore(riskAssessment?.score) &&
+    validScore(
+      riskAssessment?.components
+        ?.diversification
+    ) &&
+    validScore(
+      riskAssessment?.components
+        ?.concentration
+    ) &&
+    validScore(
+      riskAssessment?.components
+        ?.stressResilience
+    ) &&
+    riskAssessment?.components
+      ?.historicalRisk === null;
+
+  const validPerformance =
+    performanceAssessment?.evidence ===
+      "AUTHORIZED_REAL_CURRENT_HOLDINGS" &&
+    performanceAssessment?.scope ===
+      "CURRENT_UNREALIZED_ATTRIBUTION_ONLY" &&
+    performanceAssessment?.status ===
+      "PARTIAL" &&
+    performanceAssessment
+      ?.availableWeightPercentage === 15 &&
+    validScore(
+      performanceAssessment?.score
+    ) &&
+    validScore(
+      performanceAssessment?.components
+        ?.attributionScore
+    ) &&
+    performanceAssessment?.components
+      ?.returnScore === null &&
+    performanceAssessment?.components
+      ?.consistencyScore === null &&
+    performanceAssessment?.components
+      ?.benchmarkScore === null &&
+    performanceAssessment?.components
+      ?.trendScore === null;
+
+  const validLiquidity =
+    validPortfolio &&
+    validScore(liquidity?.score);
+
+  const inputs = [
+    {
+      code: "RISK",
+      label: "Risk Management",
+      score: validRisk
+        ? riskAssessment.score
+        : null,
+      evidenceCoverage: validRisk
+        ? 0.85
+        : 0,
+      status: validRisk
+        ? "PARTIAL"
+        : "NOT_AVAILABLE",
+      message:
+        "Current risk and stress evidence; historical risk unavailable."
+    },
+
+    {
+      code: "PERFORMANCE",
+      label: "Performance",
+      score: validPerformance
+        ? performanceAssessment.score
+        : null,
+      evidenceCoverage: validPerformance
+        ? 0.15
+        : 0,
+      status: validPerformance
+        ? "PARTIAL"
+        : "NOT_AVAILABLE",
+      message:
+        "Current unrealized attribution only; historical performance unavailable."
+    },
+
+    {
+      code: "REBALANCING",
+      label: "Allocation Alignment",
+      score: null,
+      evidenceCoverage: 0,
+      status: "NOT_AVAILABLE",
+      message:
+        "Verified REAL allocation alignment evidence is not connected."
+    },
+
+    {
+      code: "LIQUIDITY",
+      label: "Liquidity",
+      score: validLiquidity
+        ? liquidity.score
+        : null,
+      evidenceCoverage: validLiquidity
+        ? 1
+        : 0,
+      status: validLiquidity
+        ? liquidity.status
+        : "NOT_AVAILABLE",
+      message: validLiquidity
+        ? liquidity.message
+        : "Verified portfolio liquidity is unavailable."
+    },
+
+    {
+      code: "OPERATIONS",
+      label: "Operational Integrity",
+      score: null,
+      evidenceCoverage: 0,
+      status: "NOT_AVAILABLE",
+      message:
+        "Verified operational scoring evidence is not connected."
+    }
+  ];
+
+  const components = inputs.map(input => {
+    const weight =
+      HEALTH_COMPONENT_WEIGHTS[input.code];
+
+    const component = buildScoreComponent({
+      code: input.code,
+      label: input.label,
+      score: input.score,
+      weight,
+      status: input.status,
+      message: input.message
+    });
+
+    return {
+      ...component,
+
+      evidenceCoveragePercentage:
+        roundPercent(
+          input.evidenceCoverage * 100
+        ),
+
+      supportedWeightPercentage:
+        roundPercent(
+          weight *
+          input.evidenceCoverage *
+          100
+        )
+    };
+  });
+
+  const availableComponents =
+    components.filter(
+      component => component.available
+    );
+
+  const weightedResult =
+    availableComponents.length > 0
+      ? calculateWeightedHealthScore(
+          components
+        )
+      : null;
+
+  const partialScore =
+    validScore(weightedResult?.score)
+      ? weightedResult.score
+      : null;
+
+  const evidenceCoveragePercentage =
+    roundPercent(
+      components.reduce(
+        (total, component) =>
+          total +
+          component.supportedWeightPercentage,
+        0
+      )
+    );
+
+  return {
+    generatedAt:
+      new Date().toISOString(),
+
+    status: partialScore === null
+      ? "NOT_AVAILABLE"
+      : "PARTIAL",
+
+    evidence:
+      "AUTHORIZED_REAL_PORTFOLIO",
+
+    scope:
+      "AVAILABLE_COMPONENTS_ONLY",
+
+    // Do not represent incomplete evidence
+    // as a complete portfolio health score.
+    score: null,
+
+    grade: null,
+
+    partialScore,
+
+    partialGrade: partialScore === null
+      ? null
+      : classifyPortfolioHealthScore(
+          partialScore
+        ),
+
+    weighting: {
+      configuredWeights: {
+        ...HEALTH_COMPONENT_WEIGHTS
+      },
+
+      availableWeightPercentage:
+        weightedResult
+          ?.availableWeightPercentage ?? 0,
+
+      evidenceCoveragePercentage,
+
+      unavailableEvidencePercentage:
+        roundPercent(
+          100 - evidenceCoveragePercentage
+        ),
+
+      availableComponents:
+        availableComponents.length,
+
+      totalComponents:
+        components.length
+    },
+
+    components,
+
+    liquidity: validLiquidity
+      ? liquidity
+      : null,
+
+    completeAssessment: false,
+
+    message: partialScore === null
+      ? "Portfolio health evidence is unavailable."
+      : "Partial portfolio health assessment. Missing evidence is excluded, not scored as zero."
+  };
+}

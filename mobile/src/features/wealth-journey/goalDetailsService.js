@@ -6,9 +6,7 @@ import {
   loadInvestorContext
 } from "../investor/investorContextStore";
 
-import {
-  saveInvestorProfile
-} from "../profile/api/investorProfileApi";
+
 
 function clean(value) {
   const text = String(value ?? "").trim();
@@ -156,9 +154,7 @@ export async function saveCanonicalGoalDetails({
 
   await userSetItem("investorProfile", JSON.stringify(updatedProfile));
 
-  saveInvestorProfile(updatedProfile).catch((error) => {
-    console.log("Goal details cloud sync deferred:", error?.message || error);
-  });
+
 
   return updatedGoal;
 }

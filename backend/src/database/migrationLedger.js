@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
-export const HISTORICAL_COUNT = 23;
-export const HISTORICAL_MANIFEST_SHA256 = 'e75a0fc6c6f39c51dd30b43afbe4884ad8f3686c5b93972ae7295925c8a08494';
+export const HISTORICAL_COUNT = 22;
+export const HISTORICAL_MANIFEST_SHA256 = '29bda27b798fdcf2a66d597e876dca3909d15e2edbf2554091d532becd53175a';
 export const LEDGER_TABLE = 'schema_migrations';
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 

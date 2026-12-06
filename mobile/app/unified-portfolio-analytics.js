@@ -8,11 +8,17 @@ import {
   useWindowDimensions,
   View
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
-import { buildUnifiedPortfolioAnalytics } from "../src/features/analytics/unifiedPortfolioAnalyticsService";
-import { buildPortfolioHealthScore } from "../src/features/analytics/portfolioHealthScoreService";
-import { buildExecutiveActionQueue } from "../src/features/analytics/executiveActionQueueService";
+import { loadAuthorizedRealAnalytics } from "../src/features/analytics/authorizedRealAnalytics.uat01k1";
+import { getStoredAccessToken } from "../src/features/auth/storage/authStorage";
+import {
+  readRealGrant,
+  getRealGrantExpiry
+} from "../src/features/auth/realGrantSession.uat01j3";
+import { readProductMode } from "../src/features/auth/realProductModeSession.uat01k1";
+
+
 import {
   calculateResponsivePanelHeight,
   InvestorTopChromeHeader
@@ -57,37 +63,129 @@ export default function UnifiedPortfolioAnalyticsScreen() {
   const [actionFilter, setActionFilter] = useState("ALL");
   const [activeSection, setActiveSection] = useState(initialSection);
   const scrollRef = useRef(null);
+  const analyticsGeneration = useRef(0);
+  const analyticsFocused = useRef(false);
+  const analyticsExpiryTimer = useRef(null);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
-  const loadData = useCallback(async ({ fullLoader = true } = {}) => {
-    try {
-      fullLoader ? setLoading(true) : setRefreshing(true);
-      setError("");
+  const clearAnalyticsData = useCallback(() => {
+    setAnalytics(null);
+    setHealth(null);
+    setQueue(null);
+  }, []);
 
-      const [analyticsResult, healthResult, queueResult] = await Promise.all([
-        buildUnifiedPortfolioAnalytics(),
-        buildPortfolioHealthScore(),
-        buildExecutiveActionQueue()
-      ]);
-
-      setAnalytics(analyticsResult || null);
-      setHealth(healthResult || null);
-      setQueue(queueResult || null);
-    } catch (loadError) {
-      console.error("Unable to load unified portfolio analytics:", loadError);
-      setError(loadError?.message || "Unable to load unified portfolio analytics.");
-      setAnalytics(null);
-      setHealth(null);
-      setQueue(null);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const clearAnalyticsExpiryTimer = useCallback(() => {
+    if (analyticsExpiryTimer.current !== null) {
+      clearTimeout(analyticsExpiryTimer.current);
+      analyticsExpiryTimer.current = null;
     }
   }, []);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const loadData = useCallback(async ({ fullLoader = true } = {}) => {
+    if (!analyticsFocused.current) return;
+
+    const generation = ++analyticsGeneration.current;
+    const isCurrent = () =>
+      analyticsFocused.current &&
+      generation === analyticsGeneration.current;
+
+    clearAnalyticsExpiryTimer();
+    clearAnalyticsData();
+
+    if (fullLoader) {
+      setLoading(true);
+      setRefreshing(false);
+    } else {
+      setRefreshing(true);
+    }
+
+    setError("");
+
+    try {
+      const accessToken = await getStoredAccessToken();
+      if (!isCurrent()) return;
+
+      if (readProductMode(accessToken) !== "REAL") {
+        throw new Error("REAL_STEP_UP_REQUIRED");
+      }
+
+      const grant = readRealGrant(accessToken);
+      const expiry = getRealGrantExpiry(accessToken);
+
+      if (!grant || !Number.isFinite(expiry) || expiry <= Date.now()) {
+        throw new Error("REAL_STEP_UP_REQUIRED");
+      }
+
+      const expireAnalytics = () => {
+        if (!isCurrent()) return;
+
+        analyticsGeneration.current += 1;
+        clearAnalyticsExpiryTimer();
+        clearAnalyticsData();
+        setLoading(false);
+        setRefreshing(false);
+        setError("REAL_STEP_UP_REQUIRED");
+      };
+
+      analyticsExpiryTimer.current = setTimeout(
+        expireAnalytics,
+        Math.max(0, expiry - Date.now())
+      );
+
+      const analyticsResult = await loadAuthorizedRealAnalytics();
+      if (!isCurrent()) return;
+
+      const currentToken = await getStoredAccessToken();
+      if (!isCurrent()) return;
+
+      if (
+        currentToken !== accessToken ||
+        readProductMode(currentToken) !== "REAL" ||
+        readRealGrant(currentToken) !== grant ||
+        getRealGrantExpiry(currentToken) !== expiry ||
+        expiry <= Date.now()
+      ) {
+        expireAnalytics();
+        return;
+      }
+
+      setAnalytics(analyticsResult);
+      setHealth(analyticsResult?.healthAssessment ?? null);
+      setQueue(null);
+    } catch (loadError) {
+      if (!isCurrent()) return;
+
+      clearAnalyticsExpiryTimer();
+      clearAnalyticsData();
+
+      setError(
+        loadError?.message ||
+        "Unable to load unified portfolio analytics."
+      );
+    } finally {
+      if (isCurrent()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [clearAnalyticsData, clearAnalyticsExpiryTimer]);
+
+  useFocusEffect(
+    useCallback(() => {
+      analyticsFocused.current = true;
+      loadData();
+
+      return () => {
+        analyticsFocused.current = false;
+        analyticsGeneration.current += 1;
+        clearAnalyticsExpiryTimer();
+        clearAnalyticsData();
+        setLoading(true);
+        setRefreshing(false);
+        setError("");
+      };
+    }, [loadData, clearAnalyticsData, clearAnalyticsExpiryTimer])
+  );
 
   const visibleAlerts = useMemo(() => {
     const alerts = Array.isArray(analytics?.alerts) ? analytics.alerts : [];
@@ -124,8 +222,8 @@ export default function UnifiedPortfolioAnalyticsScreen() {
         <Text style={styles.loadingText}>
           GateCEP will not substitute Practice data or retain stale analytics scores.
         </Text>
-        <Pressable style={styles.primaryButton} onPress={() => router.push("/login")}>
-          <Text style={styles.primaryButtonText}>Sign In Again</Text>
+        <Pressable style={styles.primaryButton} onPress={() => router.push("/real-password-reauth")}>
+          <Text style={styles.primaryButtonText}>Reauthenticate for REAL</Text>
         </Pressable>
         <Pressable
           style={styles.secondaryButton}
@@ -137,8 +235,8 @@ export default function UnifiedPortfolioAnalyticsScreen() {
     );
   }
 
-  const score = health?.score ?? analytics?.scores?.overall ?? 0;
-  const grade = health?.grade?.label || analytics?.scores?.grade?.label || "Not Available";
+  const score = health?.partialScore ?? null;
+  const grade = health?.partialGrade?.label || "Not Available";
   const activeSectionIndex = ANALYTICS_SECTIONS.findIndex(
     (section) => section.id === activeSection
   );
@@ -206,20 +304,22 @@ export default function UnifiedPortfolioAnalyticsScreen() {
 
       <View style={[styles.hero, activeSection && styles.hidden, windowWidth < 520 && !activeSection && { flexDirection: "column", alignItems: "stretch" }]}>
         <View style={styles.scoreCircle}>
-          <Text style={styles.scoreValue}>{score}</Text>
-          <Text style={styles.scoreMaximum}>/100</Text>
+          <Text style={styles.scoreValue}>{score === null ? "N/A" : score}</Text>
+          {score !== null ? <Text style={styles.scoreMaximum}>/100</Text> : null}
         </View>
 
         <View style={styles.heroContent}>
-          <Text style={styles.heroLabel}>Portfolio Health Score</Text>
+          <Text style={styles.heroLabel}>Partial Portfolio Health Score</Text>
           <Text style={styles.heroGrade}>{grade}</Text>
           <Text style={styles.heroStatus}>
             {formatLabel(health?.status || analytics?.status || "NOT_READY")}
           </Text>
           <Text style={styles.heroDescription}>
-            {health?.grade?.description ||
-              analytics?.scores?.grade?.description ||
-              "Portfolio health guidance is not currently available."}
+            {score !== null
+      ? "Partial assessment. Evidence coverage: " +
+        (health?.weighting?.evidenceCoveragePercentage ?? 0) +
+        "%."
+      : "Portfolio health guidance is not currently available."}
           </Text>
         </View>
       </View>
@@ -282,14 +382,14 @@ export default function UnifiedPortfolioAnalyticsScreen() {
         <Metric
           label="Priorities"
           value={
-            analytics?.summary?.priorities || 0
+            analytics?.summary?.priorities ?? "Not Available"
           }
         />
 
         <Metric
           label="Open Actions"
           value={
-            queue?.summary?.actionable || 0
+            queue?.summary?.actionable ?? "Not Available"
           }
         />
       </View>
@@ -359,8 +459,14 @@ export default function UnifiedPortfolioAnalyticsScreen() {
           <Row label="Executive Status" value={formatLabel(health?.classification?.status || "NOT_READY")} />
           <Row label="Action Level" value={formatLabel(health?.classification?.actionLevel || "UNKNOWN")} />
           <Row label="Available Weight" value={nullablePercent(health?.weighting?.availableWeightPercentage)} />
-          <Row label="Critical Flags" value={health?.classification?.criticalFlags || 0} danger />
-          <Row label="High Flags" value={health?.classification?.highFlags || 0} danger />
+          <Row
+            label="Evidence Coverage"
+            value={nullablePercent(
+              health?.weighting?.evidenceCoveragePercentage
+            )}
+          />
+          <Row label="Critical Flags" value={health?.classification?.criticalFlags ?? "Not Available"} danger />
+          <Row label="High Flags" value={health?.classification?.highFlags ?? "Not Available"} danger />
         </View>
 
         <View style={styles.summaryCard}>
@@ -377,8 +483,12 @@ export default function UnifiedPortfolioAnalyticsScreen() {
         description="Combined scores and statuses from risk, performance, and rebalancing."
       >
         <View style={styles.grid}>
-          <Metric label="Risk" value={nullableScore(analytics?.scores?.risk)} />
-          <Metric label="Performance" value={nullableScore(analytics?.scores?.performance)} />
+          <Metric label="Risk (Partial)" value={nullableScore(analytics?.scores?.risk)} />
+          <Metric
+            label="Diversification"
+            value={nullableScore(analytics?.scores?.diversification)}
+          />
+          <Metric label="Performance (Partial)" value={nullableScore(analytics?.scores?.performance)} />
           <Metric label="Rebalancing" value={nullableScore(analytics?.scores?.rebalancing)} />
           <Metric label="Liquidity" value={nullableScore(componentScore(health, "LIQUIDITY"))} />
           <Metric label="Operations" value={nullableScore(componentScore(health, "OPERATIONS"))} />

@@ -58,18 +58,23 @@ export default function TabsLayout() {
         }}
       />
 
+
       <Tabs.Screen
-        name="trading"
+        name="portfolio"
         options={{
-          title: "Trading",
+          title: "Portfolio",
           tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name={focused ? "swap-horizontal" : "swap-horizontal-outline"}
+              name={focused ? "briefcase" : "briefcase-outline"}
               size={size}
               color={color}
             />
           )
         }}
+      />
+      <Tabs.Screen
+        name="trading"
+        options={{ href: null }}
       />
 
       <Tabs.Screen

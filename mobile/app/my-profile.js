@@ -9,6 +9,8 @@ import {
 import { router, useFocusEffect } from "expo-router";
 
 import { useAuth } from "../src/features/auth/hooks/useAuth";
+import { getCurrentUser } from "../src/features/auth/api/authApi";
+import { getMyRealSubscription } from "../src/features/auth/api/realSubscriptionStatusApi.p9h29f";
 import { getInvestorProfile } from "../src/features/profile/api/investorProfileApi";
 import { loadUnifiedPortfolio } from "../src/portfolio/unifiedPortfolioApi";
 import { getUserCash } from "../src/features/cash/api/userCashApi";
@@ -21,18 +23,91 @@ import {
 } from "../src/features/profile/investorProfileContract";
 
 export default function MyProfile() {
-  const { user, logout } = useAuth();
+  const { user, accessToken, logout } = useAuth();
 
   const [profile, setProfile] = useState(null);
   const [broker, setBroker] = useState(null);
   const [cash, setCash] = useState(0);
   const [portfolioValue, setPortfolioValue] = useState(0);
   const [activeSection, setActiveSection] = useState("Account");
+  const [accountIdentity, setAccountIdentity] = useState(null);
+  const [accountStatus, setAccountStatus] = useState("loading");
+  const [subscription, setSubscription] = useState(null);
+  const [subscriptionStatus, setSubscriptionStatus] = useState("loading");
 
   useFocusEffect(
     useCallback(() => {
       load();
     }, [])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      setAccountIdentity(null);
+      setAccountStatus("loading");
+
+      async function refreshAccount() {
+        try {
+          if (!accessToken || !user?.id) {
+            throw new Error("AUTH_SESSION_MISSING");
+          }
+          const identity = await getCurrentUser(accessToken);
+          if (!identity?.id ||
+              String(identity.id) !== String(user?.id || "")) {
+            throw new Error("ACCOUNT_IDENTITY_MISMATCH");
+          }
+          if (active) {
+            setAccountIdentity(identity);
+            setAccountStatus("ready");
+          }
+        } catch {
+          if (active) {
+            setAccountIdentity(null);
+            setAccountStatus("unavailable");
+          }
+        }
+      }
+
+      refreshAccount();
+      return () => { active = false; };
+    }, [user?.id, accessToken])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+
+      setSubscription(null);
+      setSubscriptionStatus("loading");
+
+      async function refreshSubscription() {
+        try {
+          if (!accessToken || !user?.id) {
+            throw new Error("AUTH_SESSION_MISSING");
+          }
+
+          const result =
+            await getMyRealSubscription(accessToken);
+
+          if (active) {
+            setSubscription(result);
+            setSubscriptionStatus("ready");
+          }
+        } catch {
+          if (active) {
+            setSubscription(null);
+            setSubscriptionStatus("unavailable");
+          }
+        }
+      }
+
+      refreshSubscription();
+
+      return () => {
+        active = false;
+      };
+    }, [accessToken, user?.id])
   );
 
   async function load() {
@@ -129,9 +204,34 @@ const displayName =
           </Pressable>
         </View>
 
-        <Info label="Username" value={user?.username || "N/A"} />
-        <Info label="Email" value={user?.email || "N/A"} />
-        <Info label="User ID" value={user?.id || "N/A"} />
+        <Info label="Username" value={accountIdentity?.username || user?.username || "N/A"} />
+        <Info label="Email" value={accountIdentity?.email || accountFallback(accountStatus)} />
+        <Info label="Email Verification" value={verificationLabel(accountIdentity?.emailVerifiedAt, accountStatus)} />
+        <Info label="Phone" value={accountIdentity?.phoneNumber || accountFallback(accountStatus)} />
+        <Info label="Phone Verification" value={verificationLabel(accountIdentity?.phoneVerifiedAt, accountStatus)} />
+        <Info label="User ID" value={accountIdentity?.id || user?.id || "N/A"} />
+        <Info
+          label="REAL Subscription"
+          value={
+            subscriptionStatus === "loading"
+              ? "Loading..."
+              : subscriptionStatus === "unavailable"
+                ? "Unavailable"
+                : subscription?.status || "Unavailable"
+          }
+        />
+        <Info
+          label="Subscription Expiration"
+          value={
+            subscriptionStatus === "loading"
+              ? "Loading..."
+              : subscriptionStatus === "unavailable"
+                ? "Unavailable"
+                : subscription?.expiresAt
+                  ? new Date(subscription.expiresAt).toLocaleString()
+                  : "N/A"
+          }
+        />
       </ContainedPanel> : null}
 
       {activeSection === "Investor" ? <ContainedPanel title="Investor Profile" testID="profile-investor-panel">
@@ -204,6 +304,15 @@ const displayName =
       </Pressable>
     </ScrollView>
   );
+}
+
+function accountFallback(status) {
+  return status === "loading" ? "Loading..." : "Unavailable";
+}
+
+function verificationLabel(timestamp, status) {
+  if (status !== "ready") return accountFallback(status);
+  return timestamp ? "Verified" : "Not verified";
 }
 
 function Info({ label, value }) {

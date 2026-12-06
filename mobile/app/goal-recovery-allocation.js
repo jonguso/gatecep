@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -8,7 +8,7 @@ import {
   View,
   useWindowDimensions
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import {
   loadCanonicalRealWealthMetrics
@@ -31,8 +31,10 @@ import {
 } from "../src/features/trading/floatingCoachGActivationService";
 
 import { buildRecoveryBasketExecution } from "../src/features/wealth-journey/goalRecoveryBasketHandoffService";
-import { saveBasketExecution } from "../src/services/trade/basketExecutionStore";
-import { saveBrokerActionPlan } from "../src/services/trade/brokerActionPlanStore";
+import {
+  saveBrokerActionPlan,
+  requireRealAdvisoryContext
+} from "../src/services/trade/brokerActionPlanStore";
 import { buildRecoveryBrokerActionPlan } from "../src/features/wealth-journey/goalRecoveryBrokerActionPlanBridge";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
@@ -92,6 +94,143 @@ function pct(v) {
 
 // PC-030M20AV3C RESPONSIVE CALIBRATION
 export default function GoalRecoveryAllocation() {
+  const [admission, setAdmission] = useState(null);
+  const [checking, setChecking] = useState(true);
+  const generationRef = useRef(0);
+  const admissionRef = useRef(null);
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    let pending = false;
+
+    const generation = ++generationRef.current;
+
+    admissionRef.current = null;
+    setAdmission(null);
+    setChecking(true);
+
+    function invalidate() {
+      if (!active || generationRef.current !== generation) return;
+
+      generationRef.current += 1;
+      admissionRef.current = null;
+      setAdmission(null);
+      setChecking(false);
+    }
+
+    async function admit() {
+      try {
+        const context = await requireRealAdvisoryContext();
+
+        if (!active || generationRef.current !== generation) return;
+
+        const admitted = {
+          context,
+          generation,
+
+          async requireCurrent() {
+            if (
+              !active ||
+              generationRef.current !== generation ||
+              admissionRef.current !== admitted
+            ) {
+              throw new Error("REAL_STEP_UP_REQUIRED");
+            }
+
+            try {
+              await requireRealAdvisoryContext(context);
+            } catch (error) {
+              invalidate();
+              throw error;
+            }
+
+            if (
+              !active ||
+              generationRef.current !== generation ||
+              admissionRef.current !== admitted
+            ) {
+              throw new Error("REAL_STEP_UP_REQUIRED");
+            }
+
+            return context;
+          }
+        };
+
+        admissionRef.current = admitted;
+        setAdmission(admitted);
+        setChecking(false);
+
+      } catch {
+        invalidate();
+      }
+    }
+
+    admit();
+
+    const timer = setInterval(async () => {
+      const admitted = admissionRef.current;
+
+      if (!active || pending || !admitted) return;
+
+      pending = true;
+
+      try {
+        await admitted.requireCurrent();
+      } catch {
+        invalidate();
+      } finally {
+        pending = false;
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+      generationRef.current += 1;
+      admissionRef.current = null;
+      setAdmission(null);
+    };
+  }, []));
+
+  if (!admission) {
+    return (
+      <View style={{
+        flex: 1,
+        padding: 24,
+        justifyContent: "center"
+      }}>
+        <Text style={{
+          fontSize: 20,
+          fontWeight: "700"
+        }}>
+          {checking ? "Verifying REAL access" : "REAL Access Required"}
+        </Text>
+
+        <Text style={{ marginTop: 12 }}>
+          {checking
+            ? "Checking your authorized investor session."
+            : "Return to Portfolio and reauthenticate before opening Goal Recovery."}
+        </Text>
+
+        <Pressable
+          style={{ paddingVertical: 16 }}
+          onPress={() => router.back()}
+        >
+          <Text>Go Back</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <GoalRecoveryAllocationContent
+      key={admission.generation}
+      admission={admission}
+    />
+  );
+}
+
+function GoalRecoveryAllocationContent({ admission }) {
   const { width: av3cWidth } = useWindowDimensions();
   const params = useLocalSearchParams();
   const [loading, setLoading] = useState(true);
@@ -116,6 +255,10 @@ export default function GoalRecoveryAllocation() {
 
     async function load() {
       try {
+        await admission.requireCurrent();
+
+        if (!active) return;
+
         setLoading(true);
         setError("");
 
@@ -123,6 +266,8 @@ export default function GoalRecoveryAllocation() {
           loadCanonicalRealWealthMetrics(),
           loadCoachGTopInvestmentOpportunities().catch(() => [])
         ]);
+
+        await admission.requireCurrent();
 
         if (!active) return;
         setRealWealth(wealth);
@@ -160,7 +305,13 @@ export default function GoalRecoveryAllocation() {
     ]
   );
 
-  function openProjectedPortfolioPreview() {
+  async function openProjectedPortfolioPreview() {
+    try {
+      await admission.requireCurrent();
+    } catch {
+      return;
+    }
+
     router.push({
       pathname: "/goal-recovery-preview",
       params: {
@@ -177,6 +328,14 @@ export default function GoalRecoveryAllocation() {
   }
 
   async function reviewDiversifiedBasket() {
+    let expected;
+
+    try {
+      expected = await admission.requireCurrent();
+    } catch {
+      return;
+    }
+
     const handoff = buildRecoveryBasketExecution({
       allocation: allocation?.allocation || [],
       recoveryAmount,
@@ -188,7 +347,6 @@ export default function GoalRecoveryAllocation() {
       return;
     }
 
-    await saveBasketExecution(handoff.execution);
 
     const brokerPlan = buildRecoveryBrokerActionPlan({
       execution: handoff.execution,
@@ -201,7 +359,30 @@ export default function GoalRecoveryAllocation() {
       return;
     }
 
-    await saveBrokerActionPlan(brokerPlan.plan);
+    try {
+      await admission.requireCurrent();
+
+      await saveBrokerActionPlan(
+        brokerPlan.plan,
+        expected
+      );
+
+      await admission.requireCurrent();
+
+    } catch (error) {
+      try {
+        await admission.requireCurrent();
+
+        setError(
+          error?.message || "Unable to save Broker Action Plan."
+        );
+
+      } catch {
+        // The protected screen is no longer authorized.
+      }
+
+      return;
+    }
 
     router.push({
       pathname: "/basket-execution",
@@ -214,7 +395,13 @@ export default function GoalRecoveryAllocation() {
     });
   }
 
-  function discussWithCoachG() {
+  async function discussWithCoachG() {
+    try {
+      await admission.requireCurrent();
+    } catch {
+      return;
+    }
+
     const scenario = {
       source: "COACH_G_RECOVERY",
       action: "EXPLORE",

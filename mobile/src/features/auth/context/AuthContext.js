@@ -2,10 +2,15 @@ import React, {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState
 } from "react";
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { clearRealGrant } from "../realGrantSession.uat01j3";
+import {
+  clearProductMode
+} from "../realProductModeSession.uat01k1";
 
 import {
   getCurrentUser,
@@ -26,9 +31,7 @@ import {
   logout as clearUserSession
 } from "../../../auth/authStore";
 
-import {
-  restorePortfolioFromCloud
-} from "../../portfolio/loadUserPortfolio";
+
 
 
 
@@ -74,6 +77,21 @@ export function AuthProvider({ children }) {
   const [accessToken, setAccessToken] = useState(null);
   const [user, setUser] = useState(null);
 
+  // Only the newest authentication operation may publish
+  // authentication state into React.
+  const authOperationGeneration = useRef(0);
+
+  function beginAuthOperation() {
+    clearRealGrant();
+    clearProductMode();
+    authOperationGeneration.current += 1;
+    return authOperationGeneration.current;
+  }
+
+  function isCurrentAuthOperation(generation) {
+    return authOperationGeneration.current === generation;
+  }
+
   useEffect(() => {
     restoreSession();
   }, []);
@@ -111,6 +129,7 @@ export function AuthProvider({ children }) {
   }
 
   async function restoreSession() {
+    const generation = beginAuthOperation();
     setLoading(true);
 
     try {
@@ -121,18 +140,19 @@ export function AuthProvider({ children }) {
 
       await recoverAuthenticatedBrokerCache();
 
+      if (!isCurrentAuthOperation(generation)) {
+        return;
+      }
+
       setAccessToken(token);
       setUser(restoredUser);
 
-      try {
-        await restorePortfolioFromCloud();
-      } catch (error) {
-        console.warn(
-          "Portfolio restoration skipped:",
-          error?.message || error
-        );
-      }
+
     } catch (error) {
+      if (!isCurrentAuthOperation(generation)) {
+        return;
+      }
+
       if (error?.isAuthenticationError) {
         await clearAuthSession();
         await clearUserSession();
@@ -141,27 +161,24 @@ export function AuthProvider({ children }) {
         setAccessToken(null);
         setUser(null);
       } else {
-        // Preserve the existing offline session fallback.
-        const token = await getStoredAccessToken();
-        const cachedUser = await getStoredUser();
-
-        if (token && cachedUser) {
-          setAccessToken(token);
-          setUser(cachedUser);
-        } else {
-          setAccessToken(null);
-          setUser(null);
-        }
+        // Preserve stored credentials for later recovery,
+        // but never authenticate from an unverified cache.
+        setAccessToken(null);
+        setUser(null);
 
         // Practice admission remains unavailable after
         // failed backend verification.
       }
     } finally {
-      setLoading(false);
+      if (isCurrentAuthOperation(generation)) {
+        setLoading(false);
+      }
     }
   }
 
   async function login(credentials) {
+    const generation = beginAuthOperation();
+
     const previousUserId =
       await getStoredAuthUserId();
 
@@ -186,17 +203,14 @@ export function AuthProvider({ children }) {
 
     await recoverAuthenticatedBrokerCache();
 
+    if (!isCurrentAuthOperation(generation)) {
+      return result;
+    }
+
     setAccessToken(nextAccessToken);
     setUser(nextUser);
 
-    try {
-      await restorePortfolioFromCloud();
-    } catch (error) {
-      console.warn(
-        "Portfolio restoration skipped after login:",
-        error?.message || error
-      );
-    }
+
 
     return result;
   }
@@ -209,6 +223,8 @@ export function AuthProvider({ children }) {
     credentials,
     registeredUser
   ) {
+    const generation = beginAuthOperation();
+
     const expectedId = String(
       registeredUser?.id || ""
     ).trim();
@@ -263,6 +279,10 @@ export function AuthProvider({ children }) {
       throw error;
     }
 
+    if (!isCurrentAuthOperation(generation)) {
+      return result;
+    }
+
     setAccessToken(result.accessToken);
     setUser(result.user);
 
@@ -275,22 +295,21 @@ export function AuthProvider({ children }) {
       );
     }
 
-    try {
-      await restorePortfolioFromCloud();
-    } catch (error) {
-      console.warn(
-        "Portfolio restoration skipped after registration:",
-        error?.message || error
-      );
-    }
+
 
     return result;
   }
 
   async function logout() {
+    const generation = beginAuthOperation();
+
     await practiceAuthBridge.logout();
 
     await clearUserScopedCaches();
+
+    if (!isCurrentAuthOperation(generation)) {
+      return;
+    }
 
     setAccessToken(null);
     setUser(null);

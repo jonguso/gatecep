@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -8,7 +8,7 @@ import {
   useWindowDimensions,
   View
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import Svg, {
   Circle,
   Line,
@@ -16,17 +16,18 @@ import Svg, {
   Text as SvgText
 } from "react-native-svg";
 import {
-  loadPortfolioSnapshots,
-  saveCanonicalRealPortfolioSnapshot
-} from "../src/services/portfolio/portfolioSnapshot";
-import { loadCanonicalRealWealthMetrics } from "../src/features/wealth-journey/canonicalRealWealthMetricsService";
-import { buildPortfolioHealthScore } from "../src/features/analytics/portfolioHealthScoreService";
+  loadAuthorizedRealAnalytics
+} from "../src/features/analytics/authorizedRealAnalytics.uat01k1";
 import {
-  buildHistoricalPerformanceSummary
-} from "../src/features/performance/historicalPerformanceSummaryService";
+  getStoredAccessToken
+} from "../src/features/auth/storage/authStorage";
 import {
-  buildPerformanceBenchmarkGoalIntelligence
-} from "../src/features/performance/performanceBenchmarkGoalIntelligenceService";
+  readRealGrant,
+  getRealGrantExpiry
+} from "../src/features/auth/realGrantSession.uat01j3";
+import {
+  readProductMode
+} from "../src/features/auth/realProductModeSession.uat01k1";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
@@ -45,6 +46,10 @@ const PERFORMANCE_SECTIONS = [
 export default function Performance() {
   const params = useLocalSearchParams();
   const scrollRef = useRef(null);
+  const performanceGeneration = useRef(0);
+  const performanceFocused = useRef(false);
+  const performanceExpiryTimer = useRef(null);
+  const [realAccessError, setRealAccessError] = useState("");
   const [loading, setLoading] = useState(true);
   const [snapshots, setSnapshots] = useState([]);
   const [canonicalMetrics, setCanonicalMetrics] = useState(null);
@@ -100,70 +105,194 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
     ? router.back()
     : router.replace("/(tabs)/dashboard");
 
-  useEffect(() => {
-    load();
+  const clearProtectedPerformance = useCallback(() => {
+    setSnapshots([]);
+    setCanonicalMetrics(null);
+    setCurrentHealth(null);
+    setHistoricalSummary(null);
+    setBenchmarkGoalIntel(null);
+    setSelectedTimelinePoint(null);
   }, []);
 
-  async function load() {
+  const clearExpiryTimer = useCallback(() => {
+    if (performanceExpiryTimer.current !== null) {
+      clearTimeout(performanceExpiryTimer.current);
+      performanceExpiryTimer.current = null;
+    }
+  }, []);
+
+  const loadAuthorizedPerformance = useCallback(async () => {
+    if (!performanceFocused.current) return;
+
+    const generation = ++performanceGeneration.current;
+
+    const current = () =>
+      performanceFocused.current &&
+      performanceGeneration.current === generation;
+
+    clearExpiryTimer();
+    clearProtectedPerformance();
+    setRealAccessError("");
     setLoading(true);
 
     try {
-      /*
-       * PC-030C2B8
-       *
-       * Refresh today's REAL All Accounts snapshot before
-       * loading historical performance.
-       */
-      await saveCanonicalRealPortfolioSnapshot({
-        triggerReason: "PERFORMANCE_OPEN"
+      const token = await getStoredAccessToken();
+      if (!current()) return;
+
+      if (readProductMode(token) !== "REAL") {
+        throw new Error("REAL_STEP_UP_REQUIRED");
+      }
+
+      const grant = readRealGrant(token);
+      const expiry = getRealGrantExpiry(token);
+
+      if (
+        !grant ||
+        !Number.isFinite(expiry) ||
+        expiry <= Date.now()
+      ) {
+        throw new Error("REAL_STEP_UP_REQUIRED");
+      }
+
+      const expire = () => {
+        if (!current()) return;
+
+        ++performanceGeneration.current;
+        clearExpiryTimer();
+        clearProtectedPerformance();
+        setLoading(false);
+        setRealAccessError("REAL_STEP_UP_REQUIRED");
+      };
+
+      performanceExpiryTimer.current = setTimeout(
+        expire,
+        Math.max(0, expiry - Date.now())
+      );
+
+      const result = await loadAuthorizedRealAnalytics();
+      if (!current()) return;
+
+      const currentToken = await getStoredAccessToken();
+      if (!current()) return;
+
+      if (
+        currentToken !== token ||
+        readProductMode(currentToken) !== "REAL" ||
+        readRealGrant(currentToken) !== grant ||
+        getRealGrantExpiry(currentToken) !== expiry ||
+        expiry <= Date.now()
+      ) {
+        expire();
+        return;
+      }
+
+      const portfolio = result?.portfolio;
+
+      const values = [
+        portfolio?.holdingsValue,
+        portfolio?.availableCash,
+        portfolio?.netWorth
+      ];
+
+      if (
+        values.some(value =>
+          value === null ||
+          value === undefined ||
+          !Number.isFinite(Number(value))
+        )
+      ) {
+        throw new Error("REAL_PERFORMANCE_VALUES_INCOMPLETE");
+      }
+
+      const holdingsValue = Number(portfolio.holdingsValue);
+      const investedValue =
+        portfolio.investedValue == null
+          ? null
+          : Number.isFinite(Number(portfolio.investedValue))
+            ? Number(portfolio.investedValue)
+            : null;
+      const availableCash = Number(portfolio.availableCash);
+      const netWorth = Number(portfolio.netWorth);
+
+      if (
+        Math.abs(
+          netWorth - holdingsValue - availableCash
+        ) > 0.02
+      ) {
+        throw new Error("REAL_PERFORMANCE_RECONCILIATION_FAILED");
+      }
+
+      setCanonicalMetrics({
+        active: true,
+        holdingsValue,
+        investedValue,
+        availableCash,
+        netWorth,
+        performanceAssessment:
+          result?.performanceAssessment ?? null
       });
 
-      const [
-        data,
-        realMetrics,
-        health,
-        historySummary,
-        benchmarkGoalResult
-      ] = await Promise.all([
-        loadPortfolioSnapshots(),
-        loadCanonicalRealWealthMetrics(),
-        buildPortfolioHealthScore(),
-        buildHistoricalPerformanceSummary(),
-        buildPerformanceBenchmarkGoalIntelligence()
-      ]);
-
-      setSnapshots(
-        Array.isArray(data)
-          ? data
-          : []
-      );
-
-      setCanonicalMetrics(
-        realMetrics || null
-      );
-
-      setCurrentHealth(
-        health || null
-      );
-
-      setHistoricalSummary(
-        historySummary || null
-      );
-
-      setBenchmarkGoalIntel(
-        benchmarkGoalResult || null
-      );
-    } catch (error) {
-      console.error("Unable to load performance:", error);
+      // No historical source is trusted merely because it
+      // exists in local storage. No snapshot write occurs.
       setSnapshots([]);
-      setCanonicalMetrics(null);
-      setCurrentHealth(null);
+      setCurrentHealth(result?.healthAssessment ?? null);
       setHistoricalSummary(null);
       setBenchmarkGoalIntel(null);
+    } catch (error) {
+      if (!current()) return;
+
+      clearExpiryTimer();
+      clearProtectedPerformance();
+
+      const code = String(
+        error?.code || error?.message || ""
+      );
+
+      const authorizationFailure =
+        code === "REAL_STEP_UP_REQUIRED" ||
+        code === "AUTH_REQUIRED" ||
+        error?.status === 401 ||
+        error?.status === 403;
+
+      setRealAccessError(
+        authorizationFailure
+          ? "REAL_STEP_UP_REQUIRED"
+          : "REAL_PERFORMANCE_UNAVAILABLE"
+      );
+
+      console.error(
+        "Authorized REAL Performance failed:",
+        error
+      );
     } finally {
-      setLoading(false);
+      if (current()) {
+        setLoading(false);
+      }
     }
-  }
+  }, [
+    clearExpiryTimer,
+    clearProtectedPerformance
+  ]);
+
+  useFocusEffect(
+    useCallback(() => {
+      performanceFocused.current = true;
+      loadAuthorizedPerformance();
+
+      return () => {
+        performanceFocused.current = false;
+        ++performanceGeneration.current;
+        clearExpiryTimer();
+        clearProtectedPerformance();
+        setLoading(true);
+        setRealAccessError("");
+      };
+    }, [
+      loadAuthorizedPerformance,
+      clearExpiryTimer,
+      clearProtectedPerformance
+    ])
+  );
 
   const metrics = useMemo(() => {
     const latestSnapshot = snapshots[0] || null;
@@ -173,9 +302,10 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
       canonicalMetrics?.holdingsValue || 0
     );
 
-    const investedValue = Number(
-      canonicalMetrics?.investedValue || 0
-    );
+    const investedValue =
+      canonicalMetrics?.investedValue == null
+        ? null
+        : Number(canonicalMetrics.investedValue);
 
     const cash = Number(
       canonicalMetrics?.availableCash || 0
@@ -186,12 +316,14 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
     );
 
     const netGainLoss =
-      holdingsValue - investedValue;
+      investedValue === null
+        ? null
+        : holdingsValue - investedValue;
 
     const gainLossPct =
-      investedValue > 0
+      investedValue !== null && investedValue > 0
         ? (netGainLoss / investedValue) * 100
-        : 0;
+        : null;
 
     /*
      * Historical snapshot comparison remains snapshot-based.
@@ -244,18 +376,13 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
             gainLossPct,
 
             healthScore:
-              currentHealth?.score ??
-              currentHealth?.healthScore ??
-              null,
+      currentHealth?.partialScore ?? null,
+
+    healthEvidenceCoverage:
+      currentHealth?.weighting?.evidenceCoveragePercentage ?? null,
 
             healthRating:
-              normalizeHealthLabel(
-                currentHealth?.rating ??
-                currentHealth?.healthRating ??
-                currentHealth?.classification ??
-                currentHealth?.status ??
-                null
-              )
+              normalizeHealthLabel(currentHealth?.partialGrade?.label ?? null)
           }
         : latestSnapshot,
       first,
@@ -288,6 +415,36 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
         860
       )
     );
+
+  if (realAccessError) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.title}>
+          {realAccessError === "REAL_STEP_UP_REQUIRED"
+            ? "REAL reauthentication required"
+            : "REAL Performance unavailable"}
+        </Text>
+        <Text style={styles.body}>
+          {realAccessError === "REAL_STEP_UP_REQUIRED"
+            ? "Reenter your password to continue."
+            : "Verified REAL Performance data is unavailable."}
+        </Text>
+        <Pressable
+          onPress={() => router.replace(
+            realAccessError === "REAL_STEP_UP_REQUIRED"
+              ? "/real-password-reauth"
+              : "/(tabs)/dashboard"
+          )}
+        >
+          <Text style={styles.dashboardText}>
+            {realAccessError === "REAL_STEP_UP_REQUIRED"
+              ? "Reauthenticate"
+              : "Return to Dashboard"}
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (loading) {
     return (
@@ -328,8 +485,7 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
         <View style={styles.card}>
           <Text style={styles.cardTitle}>No Snapshot Yet</Text>
           <Text style={styles.body}>
-            Open Dashboard after importing holdings or placing a trade to create
-            your first performance snapshot.
+            Historical observations are not yet available from verified REAL portfolio evidence.
           </Text>
         </View>
       ) : (
@@ -343,7 +499,11 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
 
             <SummaryItem
               label="Invested Value"
-              value={`KES ${money(metrics.latest.investedValue)}`}
+              value={
+                metrics.latest.investedValue == null
+                  ? "N/A"
+                  : `KES ${money(metrics.latest.investedValue)}`
+              }
             />
 
             <SummaryItem
@@ -354,14 +514,50 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
 
             <SummaryItem
               label="Unrealized Gain/Loss"
-              value={`KES ${money(metrics.latest.netGainLoss)} (${Number(
-                metrics.latest.gainLossPct || 0
-              ).toFixed(2)}%)`}
-              positive={Number(metrics.latest.netGainLoss || 0) >= 0}
+              value={
+                metrics.latest.netGainLoss == null
+                  ? "N/A"
+                  : metrics.latest.gainLossPct == null
+                    ? `KES ${money(metrics.latest.netGainLoss)} (N/A)`
+                    : `KES ${money(metrics.latest.netGainLoss)} (${Number(
+                        metrics.latest.gainLossPct
+                      ).toFixed(2)}%)`
+              }
+              positive={
+                metrics.latest.netGainLoss != null &&
+                metrics.latest.netGainLoss >= 0
+              }
+            />
+
+            
+            <SummaryItem
+              label="Performance Score (Partial)"
+              value={
+                Number.isFinite(
+                  canonicalMetrics?.performanceAssessment?.score
+                )
+                  ? String(
+                      canonicalMetrics.performanceAssessment.score
+                    ) + "/100 (Current attribution only)"
+                  : "Not Available"
+              }
             />
 
             <SummaryItem
-              label="Health Score"
+              label="Health Evidence Coverage"
+              value={
+                Number.isFinite(
+                  metrics.latest.healthEvidenceCoverage
+                )
+                  ? String(
+                      metrics.latest.healthEvidenceCoverage
+                    ) + "%"
+                  : "Not Available"
+              }
+            />
+
+            <SummaryItem
+              label="Partial Health Score"
               value={
                 metrics.latest.healthScore !== null &&
                 metrics.latest.healthScore !== undefined
@@ -1690,7 +1886,7 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
             ? nextSection ? `Next: ${nextSection.title} ›` : "Finish: Performance Overview"
             : "Back to Previous Page"}
         </Text>
-      </Pressable> : <InvestorJourneyNavigation stage="performance" onRefresh={() => load()} nextLabel="Continue to Portfolio Risk" />}
+      </Pressable> : <InvestorJourneyNavigation stage="performance" onRefresh={loadAuthorizedPerformance} nextLabel="Continue to Portfolio Risk" />}
     </ScrollView>
   );
 }

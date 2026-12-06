@@ -1,5 +1,7 @@
 import { API_URL } from "../../config/apiConfig";
 import { getStoredAccessToken } from "../../features/auth/storage/authStorage";
+import { readRealGrant } from "../../features/auth/realGrantSession.uat01j3";
+import { readProductMode } from "../../features/auth/realProductModeSession.uat01k1";
 import { userGetItem, userSetItem } from "../auth/userStorage";
 import { loadCanonicalNseQuotes, overlayCanonicalNseQuotes } from "../markets/canonicalNseQuoteService";
 import { calculatePortfolioSummary } from "../../shared/portfolio/engine";
@@ -227,6 +229,19 @@ export async function loadUnifiedPortfolio(options = {}) {
     );
   }
 
+  const realGrant = readRealGrant(token);
+
+  if (
+    readProductMode(token) !== "REAL" ||
+    !realGrant
+  ) {
+    throw new PortfolioAuthenticationError(
+      "REAL portfolio access requires password reauthentication.",
+      "REAL_STEP_UP_REQUIRED",
+      403
+    );
+  }
+
   const brokerQuery =
     broker && broker !== "ALL" ? `&broker=${encodeURIComponent(broker)}` : "";
 
@@ -235,6 +250,9 @@ export async function loadUnifiedPortfolio(options = {}) {
     {
       headers: {
         Authorization: `Bearer ${token}`
+      ,
+        "X-Real-Grant": realGrant,
+        "Cache-Control": "no-store"
       }
     }
   );

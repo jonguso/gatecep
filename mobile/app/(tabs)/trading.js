@@ -5,7 +5,12 @@ import { Pressable, ScrollView, StyleSheet, Text, View, Modal, TextInput,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import ActiveUserBanner from "../../src/components/ActiveUserBanner";
-import { loadTradingHubData } from "../../src/services/trade/tradingHubStore";
+import { getStoredAccessToken } from "../../src/features/auth/storage/authStorage";
+import { readProductMode } from "../../src/features/auth/realProductModeSession.uat01k1";
+import { readRealGrant, getRealGrantExpiry } from "../../src/features/auth/realGrantSession.uat01j3";
+import { userGetItem } from "../../src/services/auth/userStorage";
+import { getRealPortfolio } from "../../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+import { loadCanonicalNseQuotes, overlayCanonicalNseQuotes } from "../../src/services/markets/canonicalNseQuoteService";
 import { ContainedPanel, InvestorTopChromeHeader } from "../../src/components/mobile/MobileUI";
 
 import {
@@ -34,12 +39,13 @@ import { startDecisionConversation } from "../../src/features/trading/coachGDeci
 const TABS = ["Account", "Orders", "Depth", "Activity"];
 
 /* PC-030M20AQ2 Decision Lab Home — PC-030M20AR conversational extension. */
-function DecisionLabHome({ data, entryParams }) {
+function DecisionLabHome({ data, entryParams, product, sessionValid }) {
+  const simulationMode = product === "REAL" ? "AVERAGE_COST" : "PRACTICE";
   const { width: decisionWidth } = useWindowDimensions();
   const [recoveryOwnWhatIf, setRecoveryOwnWhatIf] = useState(false); // PC-030M20AU recommendation selector
 
   const recoveryRecommendationEntry =
-    String(entryParams?.decisionSource || "").toUpperCase() === "COACH_G_RECOVERY";
+    product === "REAL" && String(entryParams?.decisionSource || "").toUpperCase() === "COACH_G_RECOVERY";
  // PC-030M20AR9 action-aware controls
   const [conversationOpen, setConversationOpen] = React.useState(false);
   const [ideaSource, setIdeaSource] = React.useState(DECISION_SOURCES.DIRECT);
@@ -108,7 +114,7 @@ function DecisionLabHome({ data, entryParams }) {
     setConversationOpen(true);
   }
   React.useEffect(() => {
-    if (entryContext.source === "COACH_G_RECOVERY" && !recoveryOpenedRef.current) {
+    if (product === "REAL" && sessionValid() && entryContext.source === "COACH_G_RECOVERY" && !recoveryOpenedRef.current) {
       recoveryOpenedRef.current = true;
       setIdeaSource(DECISION_SOURCES.COACH_G_RECOVERY || "COACH_G_RECOVERY");
       setIdeaPriority("GOAL_PROGRESS");
@@ -117,7 +123,21 @@ function DecisionLabHome({ data, entryParams }) {
     }
   }, [entryContext.source]);
   // PC-030M20AT floating decision conversation
+  function discussDecisionWithCoach() {
+    if (!sessionValid()) return;
+
+    if (product === "PRACTICE") {
+      askCoach();
+      return;
+    }
+
+    if (product === "REAL") {
+      openFloatingDecisionCoach();
+    }
+  }
+
   function openFloatingDecisionCoach() {
+    if (product !== "REAL" || !sessionValid()) return;
     const scenario=createDecisionScenario({source:ideaSource,security:ideaSymbol,action:ideaSide,amount:ideaAmount,investorReason:ideaReason,decisionPriority:ideaPriority,notes:ideaNotes});
     const conversation=buildDecisionConversation({scenario,baseline,investorDNA:data?.investorDNA || data?.profile?.investorDNA || data?.profile?.dna});
     // PC-030M20AT1 normalize handoff question
@@ -142,6 +162,8 @@ function DecisionLabHome({ data, entryParams }) {
   }
   function openConversation(source, side="BUY") { beginDialogue(source, side, { source }); }
   function askCoach() {
+    if (product !== "PRACTICE" || !sessionValid()) return;
+
     const typedSecurity=String(securityQuery||"").trim();
     if(typedSecurity && !selectedSecurity) {
       const message="Select a security from the NSE list so I can use the correct portfolio and sector evidence.";
@@ -161,7 +183,9 @@ function DecisionLabHome({ data, entryParams }) {
     if(fitTurn) addDialogueTurn(fitTurn);
   }
   function continueSimulation() {
-    const p={mode:"AVERAGE_COST",side:ideaSide,decisionLab:"1",decisionSource:ideaSource};
+    if (!sessionValid()) return;
+    if (securityQuery.trim() && !selectedSecurity) { setSecurityPickerError("Select a listed NSE security first."); return; }
+    const p={mode:simulationMode,side:ideaSide,decisionLab:"1",decisionSource:ideaSource};
     if(ideaSymbol.trim()) p.symbol=ideaSymbol.trim().toUpperCase();
     if(ideaAmount) p.decisionAmount=ideaAmount;
     if(ideaReason) p.decisionReason=ideaReason;
@@ -172,7 +196,7 @@ function DecisionLabHome({ data, entryParams }) {
   return (<>
     <View style={ui.hero}>
       <Text style={ui.eyebrow}>COACH G DECISION LAB</Text><Text style={ui.title}>What are you thinking about?</Text>
-      <Text style={ui.body}>Talk the idea through with Coach G first. Test a direct BUY/SELL, a recovery recommendation, new money, or a security you heard about. Coach G advises; you decide.</Text>
+      <Text style={ui.body}>Discuss with Coach G if you wish, or proceed directly to simulation. Test a direct BUY/SELL, a recovery recommendation, new money, or a security you heard about. Coach G advises; you decide.</Text>
       <View style={ui.actions}>
         <Pressable style={ui.primary} onPress={()=>openConversation(DECISION_SOURCES.DIRECT,"BUY")}><Text style={ui.primaryText}>I have a decision</Text></Pressable>
         <Pressable style={ui.secondary} onPress={()=>openConversation(DECISION_SOURCES.WHAT_IF,"BUY")}><Text style={ui.secondaryText}>What if I add money?</Text></Pressable>
@@ -182,11 +206,11 @@ function DecisionLabHome({ data, entryParams }) {
     </View>
 
     <View style={ui.card}><Text style={ui.cardTitle}>Current Decision Baseline</Text>
-      {evidenceAvailable ? <><Text style={ui.body}>Holdings: {baseline.holdingsCount} • Portfolio evidence: KES {money(baseline.holdingsValue)}</Text><Text style={ui.body}>Available cash: KES {money(baseline.availableCash)}</Text><Text style={ui.body}>Largest position: {baseline.largestHolding || "N/A"}{baseline.largestHolding ? ` • ${baseline.largestHoldingWeight}%` : ""}</Text></> : <Text style={ui.body}>REAL portfolio evidence is unavailable. Coach G will not present missing evidence as a zero portfolio.</Text>}
-      <Text style={ui.note}>Detailed scenarios compare CURRENT vs PROJECTED. Projected values never overwrite REAL holdings.</Text></View>
+      {evidenceAvailable ? <><Text style={ui.body}>Holdings: {baseline.holdingsCount} • Portfolio evidence: KES {money(baseline.holdingsValue)}</Text><Text style={ui.body}>Available cash: KES {money(baseline.availableCash)}</Text><Text style={ui.body}>Largest position: {baseline.largestHolding || "N/A"}{baseline.largestHolding ? ` • ${baseline.largestHoldingWeight}%` : ""}</Text></> : <Text style={ui.body}>Portfolio evidence is unavailable. Missing evidence is not a zero portfolio.</Text>}
+      <Text style={ui.note}>Detailed scenarios compare CURRENT vs PROJECTED. Projections do not change saved holdings.</Text></View>
 
-    <View style={ui.card}><Text style={ui.cardTitle}>Risk & Recovery — what “Aggressive” means</Text><Text style={ui.body}>Coach G explains risk from concentration, liquidity, goal impact and downside. Recovery percentages are mathematical stress tests, not return forecasts.</Text>{recoveryStress.map(row=><View key={row.lossPercent} style={[ui.recoveryRow, decisionWidth < 480 && { flexDirection: "column" }]}><Text style={ui.recoveryLoss}>-{row.lossPercent}% loss</Text><Text style={[ui.recoveryNeed, decisionWidth < 480 && { textAlign: "left" }]}>needs +{row.recoveryPercent}% to recover</Text></View>)}<Pressable style={ui.link} onPress={()=>router.push("/wealth-journey")}><Text style={ui.linkText}>Review Goal & Recovery Context</Text></Pressable></View>
-    <View style={ui.card}><Text style={ui.cardTitle}>Decision path</Text><Text style={ui.body}>Discuss → simulate → explore alternatives → compare → investor decides → save preferred scenario → Broker Action Plan.</Text><Pressable style={ui.link} onPress={()=>router.push({pathname:"/basket-execution",params:{mode:"BROKER_PLAN"}})}><Text style={ui.linkText}>Review Broker Action Plan</Text></Pressable></View>
+    <View style={ui.card}><Text style={ui.cardTitle}>Risk & Recovery — what “Aggressive” means</Text><Text style={ui.body}>Coach G explains risk from concentration, liquidity, goal impact and downside. Recovery percentages are mathematical stress tests, not return forecasts.</Text>{recoveryStress.map(row=><View key={row.lossPercent} style={[ui.recoveryRow, decisionWidth < 480 && { flexDirection: "column" }]}><Text style={ui.recoveryLoss}>-{row.lossPercent}% loss</Text><Text style={[ui.recoveryNeed, decisionWidth < 480 && { textAlign: "left" }]}>needs +{row.recoveryPercent}% to recover</Text></View>)}{product === "REAL" ? <Pressable style={ui.link} onPress={()=>{if(sessionValid()) router.push("/wealth-journey");}}><Text style={ui.linkText}>Review Goal & Recovery Context</Text></Pressable> : null}</View>
+    <View style={ui.card}><Text style={ui.cardTitle}>Decision path</Text><Text style={ui.body}>{product === "REAL" ? "Optional discussion → simulate → compare → Broker Action Plan." : "Optional discussion → simulate → Practice Orders Review → virtual settlement."}</Text>{product === "REAL" ? <Pressable style={ui.link} onPress={()=>{if(sessionValid()) router.push({pathname:"/basket-execution",params:{mode:"BROKER_PLAN"}});}}><Text style={ui.linkText}>Review Broker Action Plan</Text></Pressable> : null}</View>
 
     <Modal visible={conversationOpen} transparent animationType="slide" onRequestClose={()=>setConversationOpen(false)}><View style={ui.modalShade}><ScrollView style={[ui.modal, decisionWidth >= 720 && { width: "100%", maxWidth: 760, alignSelf: "center" }]} contentContainerStyle={{paddingBottom:30}}>
       <Text style={ui.eyebrow}>COACH G DECISION CONVERSATION</Text><Text style={ui.title}>Tell me what you are considering.</Text>
@@ -229,11 +253,11 @@ function DecisionLabHome({ data, entryParams }) {
         <Text style={ui.cardTitle}>{accommodation?.isSell ? "Ways Coach G can use the released cash" : "Ways Coach G can accommodate the idea"}</Text>
         {buildAlternativeComparison({analysis:accommodation}).map(option=><View key={option.id} style={ui.option}><Text style={ui.optionTitle}>{option.label}</Text><Text style={ui.body}>{option.description}</Text>{option.bankOrSectorWeight!==null&&option.bankOrSectorWeight!==undefined?<Text style={ui.metric}>{accommodation.sector} exposure: {option.bankOrSectorWeight}%</Text>:null}</View>)}
         <Text style={[ui.body,{marginTop:12,fontWeight:"900"}]}>Which direction would you like me to examine more closely?</Text>
-        {!accommodation.isSell ? (accommodation.rotationCandidates.length ? <><Text style={ui.note}>Same-sector funding candidates come from your current holdings. Coach G will not choose one for you.</Text>{accommodation.rotationCandidates.slice(0,4).map(x=><Pressable key={x.symbol} style={ui.link} onPress={()=>router.push({pathname:"/trade",params:{mode:"AVERAGE_COST",side:"SELL",symbol:x.symbol,decisionLab:"1",decisionSource:"ACCOMMODATE_SECURITY",fundTarget:accommodation.symbol,proposedAmount:String(accommodation.amount)}})}><Text style={ui.linkText}>Explore reducing {x.symbol} → fund {accommodation.symbol}</Text></Pressable>)}</> : <Text style={ui.note}>No current holding in {accommodation.sector} can be offered as a rotation candidate.</Text>) : <Text style={ui.note}>Detailed realized proceeds, remaining WAP and realized gain/loss are confirmed in the detailed SELL simulation using the existing FIFO evidence. This preliminary conversation does not invent those values.</Text>}
+        {!accommodation.isSell ? (accommodation.rotationCandidates.length ? <><Text style={ui.note}>Same-sector funding candidates come from your current holdings. Coach G will not choose one for you.</Text>{accommodation.rotationCandidates.slice(0,4).map(x=><Pressable key={x.symbol} style={ui.link} onPress={()=>router.push({pathname:"/trade",params:{mode:simulationMode,side:"SELL",symbol:x.symbol,decisionLab:"1",decisionSource:"ACCOMMODATE_SECURITY",fundTarget:accommodation.symbol,proposedAmount:String(accommodation.amount)}})}><Text style={ui.linkText}>Explore reducing {x.symbol} → fund {accommodation.symbol}</Text></Pressable>)}</> : <Text style={ui.note}>No current holding in {accommodation.sector} can be offered as a rotation candidate.</Text>) : <Text style={ui.note}>Detailed realized proceeds, remaining WAP and realized gain/loss are confirmed in the detailed SELL simulation using the existing FIFO evidence. This preliminary conversation does not invent those values.</Text>}
         {accommodation.underweightEvidenceAvailable ? accommodation.underweightSectors.slice(0,3).map(x=><View key={x.sector} style={ui.option}><Text style={ui.optionTitle}>Explore {x.sector}</Text><Text style={ui.body}>Current {x.currentWeight}% vs saved target {x.targetWeight}% • gap {x.gap}%.</Text></View>) : <Text style={ui.note}>Saved sector-target evidence is not available in this Trading payload, so Coach G will not invent an “underweight” sector.</Text>}
-        {!accommodation.isSell ? <Pressable style={ui.link} onPress={()=>router.push({pathname:"/trade",params:{mode:"AVERAGE_COST",side:ideaSide,decisionLab:"1",decisionSource:"REDUCED_AMOUNT",symbol:accommodation.symbol,decisionAmount:String(Math.min(accommodation.amount, accommodation.sectorImpact.maxAdditionalBeforeSectorGuard || accommodation.amount))}})}><Text style={ui.linkText}>Test a smaller {accommodation.symbol} amount</Text></Pressable> : null}
+        {!accommodation.isSell ? <Pressable style={ui.link} onPress={()=>router.push({pathname:"/trade",params:{mode:simulationMode,side:ideaSide,decisionLab:"1",decisionSource:"REDUCED_AMOUNT",symbol:accommodation.symbol,decisionAmount:String(Math.min(accommodation.amount, accommodation.sectorImpact.maxAdditionalBeforeSectorGuard || accommodation.amount))}})}><Text style={ui.linkText}>Test a smaller {accommodation.symbol} amount</Text></Pressable> : null}
       </View> : null}
-      <View style={ui.actions}><Pressable style={ui.secondary} onPress={()=>setConversationOpen(false)}><Text style={ui.secondaryText}>Close</Text></Pressable><Pressable style={ui.primary} onPress={openFloatingDecisionCoach}><Text style={ui.primaryText}>{coachTurn ? "Continue discussion with Coach G" : "Discuss with Coach G"}</Text></Pressable>{coachTurn?.conversation?.readyToSimulate ? <Pressable style={ui.primary} onPress={continueSimulation}><Text style={ui.primaryText}>Skip discussion → Simulation</Text></Pressable> : null}</View>
+      <View style={ui.actions}><Pressable style={ui.secondary} onPress={()=>setConversationOpen(false)}><Text style={ui.secondaryText}>Close</Text></Pressable>{["PRACTICE", "REAL"].includes(product) ? <Pressable style={ui.secondary} onPress={discussDecisionWithCoach}><Text style={ui.secondaryText}>{coachTurn ? "Continue discussion with Coach G" : "Discuss with Coach G"}</Text></Pressable> : null}{(!recoveryRecommendationEntry || recoveryOwnWhatIf) ? <Pressable style={ui.primary} onPress={continueSimulation}><Text style={ui.primaryText}>Continue directly to simulation</Text></Pressable> : null}</View>
     </ScrollView></View></Modal>
   </>);
 }
@@ -242,10 +266,52 @@ function DecisionLabHome({ data, entryParams }) {
 export default function Trading() {
   const { width: av3dWidth } = useWindowDimensions();
   const entryParams=useLocalSearchParams();
-  const [tab,setTab]=useState("Account"), [data,setData]=useState(null), [error,setError]=useState("");
-  const load=useCallback(async()=>{try{setError("");setData(await loadTradingHubData());}catch(e){setData(null);setError(e?.message||"Verified broker information is unavailable.");}},[]);
-  useFocusEffect(useCallback(()=>{load();},[load]));
-  const broker=data?.broker, cash=Number(data?.cash||0);
+  const [context,setContext]=useState(null);
+  const [error,setError]=useState("");
+  useFocusEffect(useCallback(()=>{
+    let active=true, busy=false, identity=null, expiryTimer=null;
+    setContext(null); setError("");
+    const invalidate=()=>{identity=null; if(active) setContext(null);};
+    const refresh=async()=>{
+      if(!active || busy) return;
+      busy=true;
+      try {
+        const token=await getStoredAccessToken();
+        if(!active) return;
+        if(!token) {invalidate(); setError("Sign in to access Trading."); return;}
+        const product=readProductMode(token);
+        const grant=product === "REAL" ? readRealGrant(token) : null;
+        const expiry=product === "REAL" ? getRealGrantExpiry(token) : null;
+        if(product === "REAL" && !grant) {invalidate(); setError("Log in to REAL again to continue."); return;}
+        if(identity?.token===token && identity?.product===product && identity?.grant===grant) return;
+        invalidate(); setError("");
+        const next={token,product,grant,expiry};
+        let data;
+        if(product === "REAL") {
+          const portfolio=await getRealPortfolio({broker:"ALL"});
+          const quotes=await loadCanonicalNseQuotes().catch(()=>null);
+          if(!Array.isArray(portfolio?.holdings) || portfolio.availableCash == null) throw Error("Verified REAL portfolio unavailable.");
+          const holdings=quotes ? overlayCanonicalNseQuotes(portfolio.holdings,quotes).holdings : portfolio.holdings;
+          data={holdings,availableCash:portfolio.availableCash};
+        } else {
+          const raw=await userGetItem("practicePortfolio");
+          const practice=raw ? JSON.parse(raw) : null;
+          data=practice ? {holdings:practice.holdings,availableCash:practice.availableCash} : null;
+        }
+        const currentToken=await getStoredAccessToken();
+        if(!active || currentToken!==token || readProductMode(token)!==product || (product === "REAL" && readRealGrant(token)!==grant)) return;
+        identity=next;
+        clearTimeout(expiryTimer);
+        if(expiry) expiryTimer=setTimeout(()=>{invalidate(); if(active) setError("REAL access expired. Log in to REAL again.");},Math.max(0,expiry-Date.now()));
+        setContext({...next,data});
+      } catch(e) {if(active){invalidate();setError(e?.message || "Portfolio evidence unavailable.");}}
+      finally {busy=false;}
+    };
+    void refresh();
+    const timer=setInterval(refresh,500);
+    return ()=>{active=false;clearInterval(timer);clearTimeout(expiryTimer);};
+  },[]));
+  const sessionValid=()=>!!context && readProductMode(context.token)===context.product && (context.product!=="REAL" || readRealGrant(context.token)===context.grant);
   return <ScrollView style={s.screen} contentContainerStyle={[
       s.content,
       av3dWidth >= 720 && { width: "100%", maxWidth: 960, alignSelf: "center" },
@@ -261,7 +327,7 @@ export default function Trading() {
           {/* PC-030M20AQ3 UI consolidation — account context first; legacy broker evidence UI removed. */}
       <ActiveUserBanner />
 
-      <DecisionLabHome data={data} entryParams={entryParams} />
+      {context && sessionValid() ? <DecisionLabHome key={context.product + ":" + (context.expiry || "practice")} data={context.data} entryParams={entryParams} product={context.product} sessionValid={sessionValid} /> : <Text style={s.body}>{error || "Loading authorized portfolio context…"}</Text>}
 
 </ScrollView>;
 }

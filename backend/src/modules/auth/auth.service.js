@@ -1,28 +1,13 @@
+import { registrationVerificationState } from "./registrationMfa.policy.js";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { v4 as uuid } from "uuid";
+import { productionSession } from "./productionSession.runtime.js";
 
 import {
   createUser,
   findUserByUsername
 } from "../users/users.repository.js";
 
-
-function requiredJwtSecret() {
-  const secret = process.env.JWT_SECRET;
-
-  if (
-    typeof secret !== "string" ||
-    secret.length < 32 ||
-    secret === "dev-access-secret"
-  ) {
-    throw new Error(
-      "JWT_SECRET_CONFIGURATION_INVALID"
-    );
-  }
-
-  return secret;
-}
 
 function authError(message, code, status = 400) {
   const error = new Error(message);
@@ -244,18 +229,28 @@ export async function login(payload = {}) {
     );
   }
 
-  const accessToken = jwt.sign(
-    {
-      sub: user.id,
-      email: user.email,
-      username: user.username,
-      role: user.role
-    },
-    requiredJwtSecret(),
-    {
-      expiresIn: process.env.ACCESS_TOKEN_TTL || "15m"
+  const verification = registrationVerificationState(user);
+
+  if (!verification.canLogin) {
+    if (verification.reason === "REGISTRATION_VERIFICATION_REQUIRED") {
+      throw authError(
+        "Email and phone verification are required.",
+        "REGISTRATION_VERIFICATION_REQUIRED",
+        403
+      );
     }
-  );
+
+    throw authError(
+      "Account access denied.",
+      "ACCOUNT_DISABLED",
+      403
+    );
+  }
+
+  const { accessToken } = await productionSession.issue({
+    user: { id: user.id },
+    ttlMs: 15 * 60 * 1000
+  });
 
   return {
     user: publicUser(user),

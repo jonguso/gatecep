@@ -29,7 +29,8 @@ export const MENU_SECTIONS = [
       { title: "Performance", detail: "Returns, benchmarks, goals, and snapshot history", route: "/performance" },
       { title: "Portfolio Analysis", detail: "Health, priorities, liquidity, and data quality", route: "/unified-portfolio-analytics" },
       { title: "Portfolio Risk", detail: "Concentration, downside, and risk alignment", route: "/portfolio-risk" },
-      { title: "Portfolio Activity", detail: "Buys, sells, deposits, withdrawals, dividends, and fees", route: "/portfolio-activity" }
+      { title: "Portfolio Activity", detail: "Buys, sells, deposits, withdrawals, dividends, and fees", route: "/portfolio-activity" },
+      { title: "Dividend Center", detail: "Forecast dividends, manage declarations, and review payment records", route: "/dividend-center" }
     ]
   },
   {

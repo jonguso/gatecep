@@ -1,6 +1,6 @@
 import React, {
   useCallback,
-  useEffect,
+  useRef,
   useState
 } from "react";
 
@@ -15,8 +15,22 @@ import {
 } from "react-native";
 
 import {
-  router
+  router,
+  useFocusEffect
 } from "expo-router";
+
+import {
+  getStoredAccessToken
+} from "../src/features/auth/storage/authStorage";
+
+import {
+  readProductMode
+} from "../src/features/auth/realProductModeSession.uat01k1";
+
+import {
+  readRealGrant,
+  getRealGrantExpiry
+} from "../src/features/auth/realGrantSession.uat01j3";
 
 import WealthJourneyGoalCard from "../src/features/wealth-journey/components/WealthJourneyGoalCard";
 
@@ -72,76 +86,115 @@ export default function WealthJourneyScreen() {
     setError
   ] = useState("");
 
-  const loadJourney =
-    useCallback(
-      async ({
-        forceProviderReset = false
-      } = {}) => {
-        try {
-          setLoading(true);
-          setError("");
+  const journeyFocused = useRef(false);
+  const journeyGeneration = useRef(0);
+  const journeyExpiryTimer = useRef(null);
 
-          const next =
-            await loadRealCurrentInvestorWealthJourney({
-              forceProviderReset
-            });
+  const clearJourneyTimer = useCallback(() => {
+    if (journeyExpiryTimer.current !== null) {
+      clearTimeout(journeyExpiryTimer.current);
+      journeyExpiryTimer.current = null;
+    }
+  }, []);
 
-          setResult(
-            next
-          );
-        } catch (
-          loadError
-        ) {
-          setError(
-            loadError?.message ||
-            "Unable to load your wealth journey."
-          );
-        } finally {
-          setLoading(false);
-        }
-      },
-      []
-    );
+  const assertJourneyIdentity = useCallback(async identity => {
+    const token = await getStoredAccessToken();
 
-  useEffect(
-    () => {
-      let active =
-        true;
+    if (
+      !journeyFocused.current ||
+      !identity ||
+      token !== identity.token ||
+      readProductMode(token) !== "REAL" ||
+      readRealGrant(token) !== identity.grant ||
+      getRealGrantExpiry(token) !== identity.expiry ||
+      identity.expiry <= Date.now()
+    ) {
+      throw new Error("REAL_STEP_UP_REQUIRED");
+    }
+  }, []);
 
-      loadRealCurrentInvestorWealthJourney()
-        .then(
-          (value) => {
-            if (active) {
-              setResult(
-                value
-              );
-            }
-          }
-        )
-        .catch(
-          (loadError) => {
-            if (active) {
-              setError(
-                loadError?.message ||
-                "Unable to load your wealth journey."
-              );
-            }
-          }
-        )
-        .finally(
-          () => {
-            if (active) {
-              setLoading(false);
-            }
-          }
-        );
+  const loadJourney = useCallback(async ({
+    forceProviderReset = false
+  } = {}) => {
+    if (!journeyFocused.current) return;
+
+    const generation = ++journeyGeneration.current;
+    const current = () =>
+      journeyFocused.current &&
+      journeyGeneration.current === generation;
+
+    clearJourneyTimer();
+    setResult(null);
+    setError("");
+    setLoading(true);
+
+    try {
+      const token = await getStoredAccessToken();
+      if (!current()) return;
+
+      const grant = readRealGrant(token);
+      const expiry = getRealGrantExpiry(token);
+
+      if (
+        !token ||
+        readProductMode(token) !== "REAL" ||
+        !grant ||
+        !Number.isFinite(expiry) ||
+        expiry <= Date.now()
+      ) {
+        throw new Error("REAL_STEP_UP_REQUIRED");
+      }
+
+      const identity = { token, grant, expiry };
+
+      journeyExpiryTimer.current = setTimeout(() => {
+        if (!current()) return;
+
+        ++journeyGeneration.current;
+        clearJourneyTimer();
+        setResult(null);
+        setError("REAL_STEP_UP_REQUIRED");
+        setLoading(false);
+      }, Math.max(0, expiry - Date.now()));
+
+      const next = await loadRealCurrentInvestorWealthJourney({
+        forceProviderReset
+      });
+
+      if (!current()) return;
+
+      await assertJourneyIdentity(identity);
+      if (!current()) return;
+
+      setResult(next);
+    } catch (loadError) {
+      if (!current()) return;
+
+      clearJourneyTimer();
+      setResult(null);
+      setError(
+        loadError?.message ||
+        "Unable to load your wealth journey."
+      );
+    } finally {
+      if (current()) {
+        setLoading(false);
+      }
+    }
+  }, [assertJourneyIdentity, clearJourneyTimer]);
+
+  useFocusEffect(
+    useCallback(() => {
+      journeyFocused.current = true;
+      loadJourney();
 
       return () => {
-        active =
-          false;
+        journeyFocused.current = false;
+        ++journeyGeneration.current;
+        clearJourneyTimer();
+        setResult(null);
       };
-    },
-    []
+    }, [loadJourney, clearJourneyTimer])
   );
 
   if (loading) {

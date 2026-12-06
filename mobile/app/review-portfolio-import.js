@@ -11,29 +11,19 @@ import {
 } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getStoredAccessToken } from "../src/features/auth/storage/authStorage";
 
 import { applySecurityMaster } from "../src/utils/nseSecurityMaster";
 import {
-  savePortfolio,
   normalizePortfolioHolding
 } from "../src/portfolio/portfolioStore";
-import { uploadConfirmedPortfolio } from "../src/portfolio/uploadPortfolioApi";
-import { syncHoldingsToCloud } from "../src/features/portfolio/api/portfolioSyncApi";
 import {
   userGetItem,
   userSetItem,
   userRemoveItem
 } from "../src/services/auth/userStorage";
-import { getCurrentSession } from "../src/auth/authStore";
-import {
-  refreshCanonicalRealPortfolioSnapshot
-} from "../src/services/portfolio/portfolioSnapshotTrigger";
 import {
   saveVerifiedUploadedBrokerMirror
 } from "../src/features/broker-sync/brokerSyncService";
-import { loadBrokerAccounts } from "../src/services/brokers/brokerAccountStore";
-import { hasConnectedRealBrokerAccount } from "../src/features/broker-sync/brokerCashEvidencePolicy";
 
 export default function ReviewPortfolioImport() {
   const params = useLocalSearchParams();
@@ -41,13 +31,9 @@ export default function ReviewPortfolioImport() {
   const [rows, setRows] = useState([]);
   const [editingIndex, setEditingIndex] = useState(null);
   const [editingRow, setEditingRow] = useState(null);
-  const [connectedRealBroker, setConnectedRealBroker] = useState(false);
 
   useEffect(() => {
     loadDraft();
-    loadBrokerAccounts()
-      .then((accounts) => setConnectedRealBroker(hasConnectedRealBrokerAccount(accounts)))
-      .catch(() => setConnectedRealBroker(false));
   }, []);
 
   async function loadDraft() {
@@ -156,6 +142,36 @@ export default function ReviewPortfolioImport() {
   }
 
   async function confirmPortfolio() {
+    const requestedMode =
+      String(params?.mode || "").toUpperCase();
+
+    const savedMode =
+      String(fileInfo?.importMode || "").toUpperCase();
+
+    const requestedAccount =
+      String(params?.brokerAccountKey || "")
+        .trim()
+        .toUpperCase();
+
+    const savedAccount =
+      String(fileInfo?.brokerAccountKey || "")
+        .trim()
+        .toUpperCase();
+
+    if (
+      requestedMode !== "RECONCILE" ||
+      savedMode !== "BROKER_RECONCILIATION_EVIDENCE" ||
+      !requestedAccount ||
+      requestedAccount !== savedAccount
+    ) {
+      Alert.alert(
+        "Import Unavailable",
+        "Continue through Portfolio Sync Center."
+      );
+      router.replace("/portfolio-sync-center");
+      return;
+    }
+
     const portfolio = rows
       .filter((row) => row.symbol && Number(row.quantity || 0) > 0)
       .map((row) => {
@@ -267,68 +283,6 @@ export default function ReviewPortfolioImport() {
       return;
     }
 
-    const brokerIsConnected = connectedRealBroker || hasConnectedRealBrokerAccount(await loadBrokerAccounts());
-    if (brokerIsConnected) {
-      Alert.alert(
-        "Connected Broker Holdings Are Read-only",
-        "This ordinary import cannot replace connected REAL holdings. Upload it as verified broker evidence from Portfolio Sync Center."
-      );
-      router.replace("/portfolio-sync-center");
-      return;
-    }
-
-    const session = await getCurrentSession();
-
-const token =
-  session?.token ||
-  session?.accessToken ||
-  session?.user?.token ||
-  session?.user?.accessToken ||
-  (await getStoredAccessToken());
-
-if (!token) {
-  Alert.alert("Session expired", "Please log in again.");
-  router.replace("/login");
-  return;
-}
-
-    await savePortfolio(cleanPortfolio);
-    await uploadConfirmedPortfolio(cleanPortfolio, token);
-
-    try {
-      await syncHoldingsToCloud(cleanPortfolio);
-    } catch (error) {
-      console.log("Cloud portfolio sync skipped:", error.message);
-    }
-
-    await userSetItem("statementUploaded", "true");
-    await AsyncStorage.setItem("gatecepStatementUploaded", "true");
-
-    await userSetItem(
-      "LatestUpload",
-      JSON.stringify({
-        uploadedAt: new Date().toISOString(),
-        valuation: {
-          reportType: "confirmed-import",
-          fileName: fileInfo?.fileName || "Confirmed Portfolio",
-          uploadedAt: new Date().toISOString(),
-          manualEntry: false,
-          confirmed: true,
-          parsedHoldings: cleanPortfolio
-        }
-      })
-    );
-
-    await userRemoveItem("importedPortfolioDraft");
-    await userRemoveItem("ImportedPortfolioDraft");
-    await AsyncStorage.removeItem("gatecepImportedPortfolioDraft");
-
-    await refreshCanonicalRealPortfolioSnapshot({
-      reason: "CONFIRMED_PORTFOLIO_IMPORT"
-    });
-
-    Alert.alert("Portfolio Saved", "Your holdings have been saved.");
-    router.replace("/broker-upload");
   }
 
   return (
@@ -339,7 +293,7 @@ if (!token) {
         {String(params?.mode || "").toUpperCase() === "RECONCILE" ||
         fileInfo?.importMode === "BROKER_RECONCILIATION_EVIDENCE"
           ? "Review the broker evidence before comparison. Confirming creates a read-only verified mirror and does not change the REAL portfolio."
-          : "Tap any security to review or edit before confirming the initial REAL portfolio."}
+          : "Initial portfolio imports are retired. Continue through Portfolio Sync Center."}
       </Text>
 
       <View style={styles.fileCard}>
@@ -415,7 +369,7 @@ if (!token) {
           {String(params?.mode || "").toUpperCase() === "RECONCILE" ||
           fileInfo?.importMode === "BROKER_RECONCILIATION_EVIDENCE"
             ? "Confirm Broker Evidence and Compare"
-            : "Confirm Initial REAL Portfolio"}
+            : "Return to Portfolio Sync Center"}
         </Text>
       </Pressable>
 

@@ -27,7 +27,6 @@ import {
   requireValidBrokerEvidenceIdentity
 } from "../src/features/broker-sync/brokerEvidenceIdentityService";
 import { loadBrokerAccounts, saveCdsProfile } from "../src/services/brokers/brokerAccountStore";
-import { hasConnectedRealBrokerAccount } from "../src/features/broker-sync/brokerCashEvidencePolicy";
 import { extractBrokerPdf } from "../src/services/brokers/brokerPdfExtractionApi";
 
 export default function ImportPortfolio() {
@@ -41,7 +40,6 @@ export default function ImportPortfolio() {
   const [tradingAccount, setTradingAccount] = useState("");
   const [cdsNumber, setCdsNumber] = useState("");
   const [storedCdsNumber, setStoredCdsNumber] = useState(null);
-  const [connectedRealBroker, setConnectedRealBroker] = useState(false);
 
   useEffect(() => {
     loadVerifiedUserCds().then((value) => {
@@ -50,24 +48,14 @@ export default function ImportPortfolio() {
         setStoredCdsNumber(value);
       }
     }).catch(() => {});
-    loadBrokerAccounts()
-      .then((accounts) => setConnectedRealBroker(hasConnectedRealBrokerAccount(accounts)))
-      .catch(() => setConnectedRealBroker(false));
   }, []);
 
   async function pickFile() {
     try {
-      if (reconciliationMode && !requestedBrokerAccountKey) {
-        throw new Error(
-          "Select a connected broker account from Portfolio Sync Center before uploading valuation evidence."
-        );
-      }
-
-      const brokerIsConnected = connectedRealBroker || hasConnectedRealBrokerAccount(await loadBrokerAccounts());
-      if (!reconciliationMode && brokerIsConnected) {
+      if (!reconciliationMode || !requestedBrokerAccountKey) {
         Alert.alert(
-          "Connected Broker Holdings Are Read-only",
-          "Use the verified reconciliation upload so GateCEP can preview the broker evidence before replacement."
+          "Use Portfolio Sync Center",
+          "Initial portfolio imports are retired. Use verified broker reconciliation."
         );
         router.replace("/portfolio-sync-center");
         return;

@@ -14,7 +14,8 @@ import {
   normalizeInvestorProfile
 } from "../features/profile/investorProfileContract";
 
-export default function ActiveUserBanner() {
+export default function ActiveUserBanner({ mode = "REAL" }) {
+  const isPractice = mode === "PRACTICE";
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [broker, setBroker] = useState(null);
@@ -87,7 +88,7 @@ export default function ActiveUserBanner() {
   </Text>
 
   <Text style={styles.detail}>
-    {broker?.broker || broker?.name || "No broker"}
+    {isPractice ? "GateCEP Demo Broker (GDB)" : broker?.broker || broker?.name || "No broker"}
   </Text>
 </View>
     </Pressable>

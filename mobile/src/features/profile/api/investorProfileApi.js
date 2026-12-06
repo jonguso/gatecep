@@ -90,14 +90,13 @@ export async function restoreInvestorProfileFromCloud() {
       ...merged,
       firstName: merged?.firstName || nameParts[0] || null,
       lastName: merged?.lastName || nameParts.slice(1).join(" ") || null,
-      onboardingCompleted: true,
       profileSource: "CLOUD_INVESTOR_PROFILE"
     };
 
-    await Promise.all([
-      userSetItem("investorProfile", JSON.stringify(restoredProfile)),
-      userSetItem("onboardingCompleted", "true")
-    ]);
+    await userSetItem(
+      "investorProfile",
+      JSON.stringify(restoredProfile)
+    );
 
     return { status: "FOUND", profile: restoredProfile };
   } catch (error) {

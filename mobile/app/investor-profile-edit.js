@@ -11,18 +11,13 @@ import {
 import { router } from "expo-router";
 
 import { useAuth } from "../src/features/auth/hooks/useAuth";
-import {
-  getInvestorProfile,
-  saveInvestorProfile
-} from "../src/features/profile/api/investorProfileApi";
+
 import {
   userGetItem,
   userSetItem
 } from "../src/services/auth/userStorage";
 import {
-  mergeInvestorProfileStorage,
-  mergeProfileSources,
-  normalizeInvestorProfile
+  mergeInvestorProfileStorage
 } from "../src/features/profile/investorProfileContract";
 import { ContainedPanel } from "../src/components/mobile/MobileUI";
 
@@ -55,13 +50,7 @@ export default function InvestorProfileEdit() {
     try {
       const localRaw = await userGetItem("investorProfile");
       const local = localRaw ? JSON.parse(localRaw) : {};
-      const data = await getInvestorProfile().catch(() => null);
-      const cloud =
-        data?.profile ||
-        data?.investorProfile ||
-        data ||
-        {};
-      const saved = mergeProfileSources(cloud, local);
+      const saved = local;
       const constraints = saved.constraints || {};
 
       setName(
@@ -130,33 +119,7 @@ export default function InvestorProfileEdit() {
         JSON.stringify(locallySaved)
       );
 
-      setSaveStatus("Profile saved. Cloud sync continues in the background.");
-
-      saveInvestorProfile(profile)
-        .then(async (result) => {
-          const cloudProfile = normalizeInvestorProfile(
-            result?.profile || result?.investorProfile || {}
-          );
-          const synced = mergeInvestorProfileStorage(
-            locallySaved,
-            {
-              ...profile,
-              ...cloudProfile,
-              name: cloudProfile.name || profile.name,
-              goal: cloudProfile.goal || profile.goal,
-              risk: cloudProfile.risk || profile.risk,
-              experience: cloudProfile.experience || profile.experience,
-              timeHorizon: cloudProfile.timeHorizon || profile.timeHorizon,
-              contribution: cloudProfile.contribution || profile.contribution,
-              marketDrop: cloudProfile.marketDrop || profile.marketDrop,
-              amount: cloudProfile.amount || profile.amount
-            }
-          );
-          await userSetItem("investorProfile", JSON.stringify(synced));
-        })
-        .catch((error) => {
-          console.log("Investor profile cloud sync deferred:", error.message);
-        });
+      setSaveStatus("Practice profile saved locally.");
 
       router.replace("/my-profile");
     } catch (error) {

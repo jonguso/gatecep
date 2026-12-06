@@ -665,6 +665,12 @@ export default function DividendCenter() {
   function confirmReceiveDividend(
     record
   ) {
+    showMessage(
+      "Dividend Receipt",
+      "Practice dividend receipt is temporarily unavailable during UAT."
+    );
+    return;
+
     if (!record?.id) {
       return;
     }
@@ -2069,18 +2075,13 @@ function DividendRecordCard({
 
       {!isPaid ? (
         <Pressable
-          disabled={
-            receiving
-          }
+          disabled={true}
           style={[
             styles.receiveButton,
 
-            receiving &&
-              styles.buttonDisabled
+            styles.buttonDisabled
           ]}
-          onPress={
-            onReceive
-          }
+          onPress={undefined}
         >
           {receiving ? (
             <ActivityIndicator
@@ -2092,7 +2093,7 @@ function DividendRecordCard({
                 styles.receiveButtonText
               }
             >
-              Receive Dividend
+              Receive Dividend (UAT Hold)
             </Text>
           )}
         </Pressable>

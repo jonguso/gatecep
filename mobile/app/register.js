@@ -72,7 +72,7 @@ function Field({ label, value, onChangeText, ...props }) {
 }
 
 export default function RegisterScreen() {
-  const { register, loginRegisteredInvestor } = useAuth();
+  const { register } = useAuth();
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -117,7 +117,7 @@ export default function RegisterScreen() {
     try {
       setLoading(true);
 
-      const registration = await register({
+      await register({
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: email.trim().toLowerCase(),
@@ -126,22 +126,12 @@ export default function RegisterScreen() {
         password
       });
 
-      try {
-        await loginRegisteredInvestor(
-          { username: normalizedUsername, password },
-          registration?.user
-        );
-      } catch {
-        Alert.alert(
-          "Account Created",
-          "Your account was created, but automatic sign-in " +
-          "could not be completed. Please sign in."
-        );
-        router.replace("/login");
-        return;
-      }
+      Alert.alert(
+        "Account Created",
+        "Verify your email and phone before signing in to GateCEP Practice."
+      );
 
-      router.replace("/");
+      router.replace("/verify-registration");
     } catch (error) {
       Alert.alert(
         "Registration Failed",

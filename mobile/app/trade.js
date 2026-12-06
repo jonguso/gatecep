@@ -11,7 +11,12 @@ import {
   Platform,
   useWindowDimensions
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
+import { getStoredAccessToken } from "../src/features/auth/storage/authStorage";
+import { readProductMode } from "../src/features/auth/realProductModeSession.uat01k1";
+import { readRealGrant, getRealGrantExpiry } from "../src/features/auth/realGrantSession.uat01j3";
+import { getRealPortfolio } from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+import { loadCanonicalNseQuotes, overlayCanonicalNseQuotes } from "../src/services/markets/canonicalNseQuoteService";
 import useMarketData from "../src/services/markets/useMarketData";
 import { validateOrder } from "../src/utils/orderValidator";
 import { userGetItem, userSetItem } from "../src/services/auth/userStorage";
@@ -31,14 +36,16 @@ import {
 } from "../src/features/trading/weightedAverageBuyGuardService";
 import { buildAccountAwareFifoLedger } from "../src/features/trading/accountAwareFifoLedgerService";
 import {
-  aggregateUnifiedHoldingsBySymbol,
-  loadUnifiedPortfolioRuntime
+  aggregateUnifiedHoldingsBySymbol
 } from "../src/portfolio/unifiedPortfolioApi";
-import { addBrokerActionPlanOrder } from "../src/services/trade/brokerActionPlanStore";
+import {
+  addBrokerActionPlanOrder,
+  requireRealAdvisoryContext
+} from "../src/services/trade/brokerActionPlanStore";
 import { saveTradeBasket } from "../src/trade/tradeBasketStore";
-import { loadBrokerLotHistoryEvidence } from "../src/features/trading/brokerLotHistoryEvidenceService";
+
 import { buildProjectedImpactReview } from "../src/features/trading/coachGProjectedImpactService";
-import { loadRealCurrentInvestorWealthJourney } from "../src/features/wealth-journey/realWealthJourneyRuntime";
+
 import { buildGoalRiskStressImpact, extractVerifiedGoalEvidence } from "../src/features/trading/coachGGoalRiskStressImpactService";
 import { canonicalSecuritySymbol } from "../src/features/trading/securityIdentityService";
 
@@ -59,7 +66,53 @@ const BROKER_EVIDENCED_FEE_POLICY = {
   fixedCharges: 0
 };
 
+function validSession(context, token) {
+  return !!context && !!token && token === context.token && readProductMode(token) === context.product && (context.product !== "REAL" || (!!context.grant && readRealGrant(token) === context.grant));
+}
 export default function Trade() {
+  const {mode}=useLocalSearchParams();
+  const [context,setContext]=useState(null);
+  const [error,setError]=useState("");
+  useFocusEffect(React.useCallback(()=>{
+    let active=true, busy=false, identity=null, expiryTimer=null;
+    setContext(null); setError("");
+    const refresh=async()=>{
+      if(!active || busy) return; busy=true;
+      try {
+        const token=await getStoredAccessToken();
+        if(!active) return;
+        const product=readProductMode(token);
+        const grant=product==="REAL"?readRealGrant(token):null;
+        if(!token || (product==="REAL" && !grant) || (product!=="REAL" && String(mode||"").toUpperCase()==="AVERAGE_COST")) {
+          identity=null;setContext(null);setError("Sign in or select REAL and reauthenticate before opening this scenario.");return;
+        }
+        if(validSession(identity,token)) return;
+        identity=null;setContext(null);setError("");
+        const next={token,product,grant};
+        if(product==="REAL") {
+          const portfolio=await getRealPortfolio({broker:"ALL"});
+          const quotes=await loadCanonicalNseQuotes().catch(()=>({status:"UNAVAILABLE",quotes:[]}));
+          if(!Array.isArray(portfolio?.holdings)||portfolio.availableCash==null||!Number.isFinite(Number(portfolio.availableCash))) throw Error("Verified REAL portfolio unavailable.");
+          next.holdings=overlayCanonicalNseQuotes(portfolio.holdings,quotes).holdings;
+          next.cash=Number(portfolio.availableCash);
+        }
+        const current=await getStoredAccessToken();
+        if(!active || !validSession(next,current)) return;
+        identity=next;setContext(next);
+        clearTimeout(expiryTimer);
+        if(product==="REAL") expiryTimer=setTimeout(()=>{identity=null;if(active){setContext(null);setError("REAL access expired. Reauthenticate to continue.");}},Math.max(0,getRealGrantExpiry(token)-Date.now()));
+      }catch(e){if(active){identity=null;setContext(null);setError(e?.message||"Portfolio unavailable.");}}finally{busy=false;}
+    };
+    void refresh();const timer=setInterval(refresh,500);
+    return()=>{active=false;clearInterval(timer);clearTimeout(expiryTimer);setContext(null);};
+  },[mode]));
+  if(!context || !validSession(context,context.token)) return <View style={{padding:24}}><InvestorTopChromeHeader><Text>Trading</Text></InvestorTopChromeHeader><Text style={{color:"#94a3b8"}}>{error||"Loading authorized trading context…"}</Text></View>;
+  return <TradeTicket key={context.product} context={context}/>;
+}
+function TradeTicket({context}) {
+  const requireSession=async(product)=>{
+    if(context.product!==product || !validSession(context,await getStoredAccessToken())) throw Error("TRADING_SESSION_CHANGED");
+  };
   const { width: tradeViewportWidth } = useWindowDimensions();
 
   const wideWeb =
@@ -91,14 +144,14 @@ export default function Trade() {
         : decisionLabParam || ""
     ) === "1";
 
-  const averageCostMode = String(mode || "").toUpperCase() === "AVERAGE_COST";
+  const averageCostMode = context.product === "REAL";
 
   const market = useMarketData();
   const stocks = market.verifiedRows;
 
   const [portfolio, setPortfolio] = useState([]);
-  const [realHoldings, setRealHoldings] = useState([]);
-  const [cash, setCash] = useState(0);
+  const [realHoldings, setRealHoldings] = useState(context.holdings || []);
+  const [cash, setCash] = useState(context.cash ?? 0);
   const [selectedStock, setSelectedStock] = useState({
     symbol: "",
     name: "",
@@ -217,73 +270,25 @@ export default function Trade() {
 
 
 
-  function executionModeOf(execution) {
-    return String(
-      execution?.executionMode ||
-        execution?.orders?.[0]?.executionMode ||
-        "PRACTICE"
-    ).toUpperCase() === "REAL"
-      ? "REAL"
-      : "PRACTICE";
-  }
-
   function isRealExecution(execution) {
-    return executionModeOf(execution) === "REAL";
+    if (!execution) return false;
+    return String(execution.executionMode || "").toUpperCase() !== "PRACTICE" || execution.advisoryOnly === true || (execution.orders || []).some(order => order.advisoryOnly === true || order.scenarioFundingOnly === true || (order.executionMode && String(order.executionMode).toUpperCase() !== "PRACTICE"));
   }
-
   async function load() {
-    const practiceRaw = await userGetItem("practicePortfolio");
-    const practice = practiceRaw ? JSON.parse(practiceRaw) : {};
-
-    const [execution, realPortfolio, lotHistory, wealthJourney] = await Promise.all([
-      loadBasketExecution(),
-      loadUnifiedPortfolioRuntime({ broker: "ALL" }).catch(() => null),
-      loadBrokerLotHistoryEvidence().catch(() => ({ records: [] })),
-      loadRealCurrentInvestorWealthJourney().catch(() => null)
-    ]);
-
-    setPortfolio(Array.isArray(practice?.holdings) ? practice.holdings : []);
-    setCash(Number(practice?.availableCash || 0));
-    setRealHoldings(
-      Array.isArray(realPortfolio?.holdings) ? realPortfolio.holdings : []
-    );
-    setRealTransactions(
-      Array.isArray(lotHistory?.records) ? lotHistory.records : []
-    );
-    setGoalEvidence(extractVerifiedGoalEvidence(wealthJourney || {}));
-
-    if (
-      !averageCostMode &&
-      execution?.orders?.length &&
-      !isRealExecution(execution)
-    ) {
-      setActiveExecution(execution);
-
-      const nextOrder =
-        execution.orders.find(
-          (order) =>
-            [
-              "ROUTED",
-              "BROKER_RECEIVED",
-              "PARTIAL_FILL"
-            ].includes(
-              String(order?.status || "").toUpperCase()
-            )
-        ) ||
-        null;
-
-      loadOrderIntoTicket(nextOrder);
-    } else if (
-      !averageCostMode &&
-      execution?.orders?.length &&
-      isRealExecution(execution)
-    ) {
-      // PC-031A20:
-      // REAL OMS executions belong to Orders Review / Queue Manager /
-      // verified broker-evidence recovery. They must never become
-      // active Practice simulator baskets.
-      setActiveExecution(null);
-    }
+    if (averageCostMode) return;
+    try {
+      await requireSession("PRACTICE");
+      const practiceRaw=await userGetItem("practicePortfolio");
+      const practice=practiceRaw?JSON.parse(practiceRaw):{};
+      const execution=await loadBasketExecution();
+      await requireSession("PRACTICE");
+      setPortfolio(Array.isArray(practice.holdings)?practice.holdings:[]);
+      setCash(Number(practice.availableCash||0));
+      if(execution?.orders?.length && !isRealExecution(execution)) {
+        setActiveExecution(execution);
+        loadOrderIntoTicket(execution.orders.find(order=>["ROUTED","BROKER_RECEIVED","PARTIAL_FILL"].includes(String(order.status||"").toUpperCase())));
+      }
+    }catch(e){Alert.alert("Trading unavailable",e.message);}
   }
 
   function normalizeBasketOrder(order) {
@@ -639,218 +644,159 @@ export default function Trade() {
     }),
   [averageCostMode, realHoldings, portfolio, projectedImpact, goalEvidence, stressLossPercent]);
 
-  async function addToBrokerActionPlan() {
-    if (!hasSelectedSecurity) {
-      Alert.alert(
-        "Select Security",
-        "Choose a verified NSE security before continuing."
-      );
-      return;
-    }
-
-    if (!averageGuard?.available) {
-      Alert.alert(
-        "Scenario Incomplete",
-        averageGuard?.message ||
-          "Choose an existing holding and enter a valid quantity and limit price."
-      );
-      return;
-    }
-
-    await addBrokerActionPlanOrder({
-      symbol: selectedStock.symbol,
-      name: selectedStock.name,
-      sector: selectedStock.sector,
-      side,
-      quantity: estimate.qty,
-      price: estimate.price,
-      amount: estimate.totalCost,
-      estimatedCharges: estimate.totalFees,
-      guardPrice:
-        side === "SELL"
-          ? averageGuard.minimumSalePrice
-          : averageGuard.maximumBuyPrice,
-      guardStatus: averageGuard.status,
-      reason:
-        side === "SELL"
-          ? `${averageGuard.recommendation} ${averageGuard.accountingNote}`
-          : averageGuard.recommendation,
-      costBasisSource: holdingSource,
-      costBasisMethod: averageGuard.costBasisMethod,
-      soldCostPerShare: averageGuard.soldCostPerShare,
-      projectedRemainingAverage: averageGuard.remainingAveragePrice,
-      removedLots: averageGuard.removedLots || []
-    });
-
-    router.push({
-      pathname: "/basket-execution",
-      params: { mode: "BROKER_PLAN" }
-    });
-  }
+  async function addToBrokerActionPlan() { return proceedRealOrderToReview(); }
 
   async function proceedRealOrderToReview() {
-    if (!hasSelectedSecurity) {
-      Alert.alert(
-        "Select Security",
-        "Choose a verified NSE security before continuing."
-      );
-      return;
-    }
+    try {
+      await requireSession("REAL");
 
-    setReviewBlockedFeedback(null);
+      const admission =
+        await requireRealAdvisoryContext();
 
-    if (!averageCostMode) {
-      Alert.alert(
-        "REAL Decision Review Required",
-        "Proceed to Trade from the REAL Average Cost / FIFO decision view."
-      );
-      return;
-    }
+      if (
+        admission.token !== context.token ||
+        admission.grant !== context.grant
+      ) {
+        throw new Error("TRADING_SESSION_CHANGED");
+      }
 
-    if (!averageGuard?.available) {
-      Alert.alert(
-        "Scenario Incomplete",
-        averageGuard?.message ||
-          "Choose an existing holding and enter a valid quantity and limit price."
-      );
-      return;
-    }
-
-    if (!estimate.qty || estimate.qty <= 0) {
-      Alert.alert("Invalid Quantity", "Enter a valid quantity.");
-      return;
-    }
-
-    if (!estimate.price || estimate.price <= 0) {
-      Alert.alert("Invalid Price", "Enter a valid limit price.");
-      return;
-    }
-
-    /*
-     * PC-031B4M7C5D7F5H2
-     *
-     * Caller UX guard only.
-     *
-     * Use the canonical active-order status contract rather than relying
-     * on an aggregate activeOrders field.
-     *
-     * This check runs before saveTradeBasket(); D7F5G remains the final
-     * store-level authority against active execution replacement.
-     */
-    const existingExecution = await loadBasketExecution();
-    const activeExistingOrders =
-      existingExecution?.orders?.filter((order) =>
-        isActiveOrder(order.status)
-      ) || [];
-
-    const hasActiveExecution =
-      activeExistingOrders.length > 0;
-
-    if (hasActiveExecution) {
-      if (wideWeb) {
-        setReviewBlockedFeedback({
-          title: "Existing Order Review In Progress",
-          message:
-            `${activeExistingOrders.length} active order${
-              activeExistingOrders.length === 1 ? "" : "s"
-            } already ${
-              activeExistingOrders.length === 1 ? "requires" : "require"
-            } review or completion. Your ${side} ${selectedStock.symbol} order was not created.`,
-          orderCount: activeExistingOrders.length
-        });
-      } else {
+      if (!hasSelectedSecurity) {
         Alert.alert(
-          "Active Orders Already Exist",
-          "Review or complete the current order execution before creating another REAL order.",
-          [
-            {
-              text: "Cancel",
-              style: "cancel"
-            },
-            {
-              text: "Open Current Execution",
-              onPress: () =>
-                router.push("/basket-execution")
-            }
-          ]
+          "Select Security",
+          "Choose a verified NSE security before continuing."
         );
+        return;
       }
-      return;
-    }
 
-    const guardPrice =
-      side === "SELL"
-        ? averageGuard.minimumSalePrice
-        : averageGuard.maximumBuyPrice;
+      const quantity = Number(estimate?.qty);
+      const price = Number(estimate?.price);
 
-    const decisionSupport = {
-      advisoryOnly: true,
-      source: "AVERAGE_COST_DECISION_SUPPORT",
-      holdingSource,
-      guardStatus: averageGuard.status || null,
-      guardPrice: guardPrice ?? null,
-      minimumSalePrice:
-        side === "SELL" ? averageGuard.minimumSalePrice ?? null : null,
-      maximumBuyPrice:
-        side === "BUY" ? averageGuard.maximumBuyPrice ?? null : null,
-      estimatedCharges: estimate.totalFees,
-      estimatedGross: estimate.gross,
-      estimatedTotalCost: estimate.totalCost,
-      costBasisMethod: averageGuard.costBasisMethod || null,
-      soldCostPerShare: averageGuard.soldCostPerShare ?? null,
-      projectedRemainingQuantity:
-        averageGuard.remainingQuantity ?? null,
-      projectedRemainingAverage:
-        averageGuard.remainingAveragePrice ?? null,
-      projectedAveragePrice:
-        averageGuard.projectedAveragePrice ?? null,
-      projectedRealizedProfitLoss:
-        averageGuard.estimatedRealizedProfitLoss ?? null,
-      removedLots: Array.isArray(averageGuard.removedLots)
-        ? averageGuard.removedLots
-        : [],
-      note:
-        side === "SELL"
-          ? averageGuard.accountingNote || averageGuard.recommendation || null
-          : averageGuard.recommendation || null
-    };
+      if (
+        !["BUY", "SELL"].includes(side) ||
+        !Number.isInteger(quantity) ||
+        quantity <= 0 ||
+        !Number.isFinite(price) ||
+        price <= 0
+      ) {
+        Alert.alert(
+          "Scenario Incomplete",
+          "Enter a valid quantity and limit price."
+        );
+        return;
+      }
 
-    await saveTradeBasket(
-      [
-        {
-          symbol: selectedStock.symbol,
-          name: selectedStock.name,
-          sector: selectedStock.sector,
-          side,
-          quantity: estimate.qty,
-          price: estimate.price,
-          amount: estimate.totalCost,
-          reason:
-            side === "SELL"
-              ? `${averageGuard.recommendation || ""} ${averageGuard.accountingNote || ""}`.trim()
-              : averageGuard.recommendation || "Coach G REAL decision review",
-          decisionSupport
+      if (!averageGuard?.available) {
+        Alert.alert(
+          "Scenario Incomplete",
+          averageGuard?.message ||
+            "A valid average-cost scenario is required."
+        );
+        return;
+      }
+
+      if (
+        side === "SELL" &&
+        (
+          !existingHolding ||
+          !Number.isFinite(
+            Number(existingHolding.quantity)
+          ) ||
+          quantity > Number(existingHolding.quantity)
+        )
+      ) {
+        Alert.alert(
+          "Insufficient Verified Holdings",
+          "The proposed sale exceeds the verified position."
+        );
+        return;
+      }
+
+      await requireSession("REAL");
+      await requireRealAdvisoryContext(admission);
+
+      await addBrokerActionPlanOrder({
+        symbol: selectedStock.symbol,
+        name: selectedStock.name,
+        sector: selectedStock.sector,
+        side,
+        quantity,
+        price,
+        amount: estimate.totalCost,
+        estimatedCharges: estimate.totalFees,
+        guardPrice:
+          side === "SELL"
+            ? averageGuard.minimumSalePrice
+            : averageGuard.maximumBuyPrice,
+        guardStatus: averageGuard.status,
+        reason:
+          side === "SELL"
+            ? [
+                averageGuard.recommendation,
+                averageGuard.accountingNote
+              ].filter(Boolean).join(" ")
+            : averageGuard.recommendation,
+        costBasisSource: holdingSource,
+        costBasisMethod: averageGuard.costBasisMethod,
+        soldCostPerShare: averageGuard.soldCostPerShare,
+        projectedRemainingAverage:
+          averageGuard.remainingAveragePrice,
+        removedLots: averageGuard.removedLots || []
+      }, admission);
+
+      await requireSession("REAL");
+      await requireRealAdvisoryContext(admission);
+
+      router.push({
+        pathname: "/basket-execution",
+        params: { mode: "BROKER_PLAN" }
+      });
+
+    } catch (error) {
+      if (error?.code === "EXISTING_ADVISORY_PLAN") {
+        try {
+          await requireSession("REAL");
+
+          Alert.alert(
+            "Existing Broker Action Plan",
+            "Your existing recommendation has been preserved. Review it before starting an independent Trade recommendation.",
+            [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: "Review Existing Plan",
+                onPress: async () => {
+                  try {
+                    await requireSession("REAL");
+
+                    router.push({
+                      pathname: "/basket-execution",
+                      params: { mode: "BROKER_PLAN" }
+                    });
+                  } catch {
+                    Alert.alert(
+                      "REAL Access Required",
+                      "Reauthenticate before reviewing the plan."
+                    );
+                  }
+                }
+              }
+            ]
+          );
+        } catch {
+          Alert.alert(
+            "REAL Access Required",
+            "Reauthenticate before continuing."
+          );
         }
-      ],
-      "COACH_G_REAL_DECISION",
-      {
-        executionMode: "REAL",
-        brokerId: null,
-        brokerAccountId: null
+
+        return;
       }
-    );
 
-    const nextExecution = await createBasketExecution({ forceNew: true });
-
-    if (!nextExecution?.orders?.length) {
       Alert.alert(
-        "Order Review Unavailable",
-        "GateCEP could not create the REAL order review record."
+        "Advisory Recommendation Unavailable",
+        error?.message ||
+          "Reauthenticate and try again."
       );
-      return;
     }
-
-    router.push("/orders-review");
   }
 
   async function getBrokerProfile() {
@@ -1002,6 +948,7 @@ export default function Trade() {
 
   async function confirmTrade() {
     try {
+      await requireSession("PRACTICE");
       if (!hasSelectedSecurity) {
         Alert.alert(
           "Select Security",
@@ -1152,6 +1099,7 @@ export default function Trade() {
           throw error;
         }
 
+        await requireSession("PRACTICE");
         await saveTradeBasket(
           [
             {
@@ -1182,6 +1130,7 @@ export default function Trade() {
           }
         );
 
+        await requireSession("PRACTICE");
         const nextExecution =
           await createBasketExecution({
             forceNew: true
@@ -1269,6 +1218,8 @@ export default function Trade() {
 
     if (!currentOrder) return null;
 
+    await requireSession("PRACTICE");
+    if (isRealExecution(activeExecution)) throw Error("NON_PRACTICE_EXECUTION");
     const updated = await markExecutionOrderFilled(
       currentOrder.id,
       {
@@ -1356,6 +1307,7 @@ export default function Trade() {
 
   async function runBasketExecution(pendingOrders) {
     try {
+      await requireSession("PRACTICE");
       if (isRealExecution(activeExecution)) {
         const error = new Error(
           "REAL_ORDER_REQUIRES_VERIFIED_BROKER_EXECUTION"
@@ -1379,6 +1331,7 @@ export default function Trade() {
       let latestExecution = activeExecution;
 
       for (const order of pendingOrders) {
+        await requireSession("PRACTICE");
         latestExecution =
           await markExecutionOrderFilled(
             order.id,
@@ -2815,7 +2768,7 @@ export default function Trade() {
           {wideWeb ? (
             <>
               <Text style={styles.previewOnlyTitle}>
-                Review Before Creating REAL Order
+                Review Advisory Scenario
               </Text>
 
               <View style={styles.terminalDecisionSummary}>
@@ -2941,10 +2894,7 @@ export default function Trade() {
               </View>
 
               <Text style={styles.terminalDecisionBoundary}>
-                No REAL trade has been executed. Continuing creates a REAL
-                order for review only. REAL holdings, cash, P&amp;L and FIFO
-                remain unchanged until genuine broker execution evidence is
-                verified.
+                No REAL trade has been executed. Continue to prepare an advisory Broker Action Plan for manual review.
               </Text>
             </>
           ) : (
@@ -2955,9 +2905,7 @@ export default function Trade() {
               <Text style={styles.body}>
                 Coach G is showing the projected Average Cost, FIFO,
                 charges and portfolio impact before you decide.
-                Proceeding creates a REAL order for review only. It
-                does not change REAL holdings, cash, P&amp;L or FIFO until
-                genuine broker execution evidence is verified.
+                Continuing saves an advisory recommendation only. No order execution or portfolio mutation is permitted.
               </Text>
             </>
           )}
@@ -2989,7 +2937,7 @@ export default function Trade() {
             onPress={proceedRealOrderToReview}
           >
             <Text style={styles.primaryText}>
-              {wideWeb ? `Review ${side} Order` : "Proceed to Trade"}
+              Review Broker Action Plan
             </Text>
           </Pressable>
 

@@ -36,20 +36,11 @@ router.get("/", authRequired, async (req, res) => {
   }
 });
 
-router.post("/", authRequired, async (req, res) => {
-  try {
-    const transaction = await recordTransaction(req.user.id, req.body);
-
-    res.json({
-      ok: true,
-      transaction
-    });
-  } catch (error) {
-    res.status(500).json({
-      ok: false,
-      error: error.message
-    });
-  }
+router.post("/", authRequired, (req, res) => {
+  return res.status(403).json({
+    ok: false,
+    error: "DIRECT_REAL_TRANSACTION_WRITE_DISABLED"
+  });
 });
 
 

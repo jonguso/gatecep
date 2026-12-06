@@ -24,7 +24,7 @@ export default function BrokerUpload() {
 
         <Pressable
           style={styles.docOption}
-          onPress={() => router.push("/import-portfolio")}
+          onPress={() => router.push("/portfolio-sync-center")}
         >
           <Text style={styles.docTitle}>Portfolio Valuation</Text>
           <Text style={styles.required}>Required</Text>

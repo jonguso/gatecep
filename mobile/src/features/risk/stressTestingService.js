@@ -1720,6 +1720,19 @@ export async function buildPortfolioStressTests() {
     buildPortfolioConcentrationAnalysis()
   ]);
 
+  return calculatePortfolioStressFromInputs({
+    allocation,
+    configuration,
+    concentration
+  });
+}
+
+export function calculatePortfolioStressFromInputs({
+  allocation,
+  configuration,
+  concentration
+}) {
+
   if (
     !allocation ||
     allocation?.status ===

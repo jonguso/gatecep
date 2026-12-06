@@ -15,6 +15,7 @@ export const WEB_SHELL_MIN_WIDTH = 1100;
 
 const PRIMARY_NAV = [
   { label: "Portfolio", route: "/(tabs)/dashboard", matches: ["/dashboard", "/(tabs)/dashboard"] },
+  { label: "Log in to REAL", route: "/real-password-reauth", matches: ["/real-password-reauth"] },
   { label: "Markets", route: "/(tabs)/markets", matches: ["/markets", "/(tabs)/markets"] },
   { label: "Trading", route: "/(tabs)/trading", matches: ["/trading", "/(tabs)/trading"] },
   { label: "Performance", route: "/performance", matches: ["/performance"] },

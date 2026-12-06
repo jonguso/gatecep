@@ -14,6 +14,16 @@ import { router, useFocusEffect } from "expo-router";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
 import {
+  getStoredAccessToken,
+  getStoredUser
+} from "../src/features/auth/storage/authStorage";
+import {
+  readProductMode
+} from "../src/features/auth/realProductModeSession.uat01k1";
+import {
+  requireRealAdvisoryContext
+} from "../src/services/trade/brokerActionPlanStore";
+import {
   ContainedPanel,
   InvestorTopChromeHeader,
   ResponsiveScreen,
@@ -41,6 +51,45 @@ import { isCurrentNseSecurity } from "../src/utils/nseSecurityMaster";
 export default function OrdersReview() {
   const market = useMarketData();
   const [execution, setExecution] = useState(null);
+  const reviewContextRef = useRef(null);
+  const reviewGenerationRef = useRef(0);
+
+  async function requirePracticeReviewContext(expected = null) {
+    const token = await getStoredAccessToken();
+    const user = await getStoredUser();
+    const ownerId = String(user?.id || "").trim().toLowerCase();
+    const currentToken = await getStoredAccessToken();
+
+    if (
+      !token ||
+      currentToken !== token ||
+      !ownerId ||
+      ["guest", "demo"].includes(ownerId) ||
+      !/^[a-z0-9_-]+$/.test(ownerId) ||
+      String(user?.role || "").toUpperCase() !== "USER" ||
+      readProductMode(token) !== "PRACTICE" ||
+      (expected && (
+        expected.token !== token ||
+        expected.ownerId !== ownerId
+      ))
+    ) {
+      throw new Error("PRACTICE_SESSION_REQUIRED");
+    }
+
+    return { token, ownerId };
+  }
+
+  async function requireReviewContext(expected = null) {
+    return requirePracticeReviewContext(expected);
+  }
+
+  function invalidateReview() {
+    reviewGenerationRef.current += 1;
+    reviewContextRef.current = null;
+    setExecution(null);
+    setBrokerEligibility({});
+    setPracticeFundingFeedback(null);
+  }
   const [query, setQuery] = useState("");
   const [brokerEligibility, setBrokerEligibility] = useState({});
   const [brokerEligibilityLoading, setBrokerEligibilityLoading] = useState(false);
@@ -49,6 +98,16 @@ export default function OrdersReview() {
   const [practiceExecutionBusy, setPracticeExecutionBusy] = useState(false);
 
   async function runGuardedPracticeAction(work) {
+    const expected = reviewContextRef.current;
+
+    if (!expected) return;
+
+    try {
+      await requirePracticeReviewContext(expected);
+    } catch {
+      invalidateReview();
+      return;
+    }
     if (practiceExecutionLock.current) {
       return;
     }
@@ -90,12 +149,83 @@ export default function OrdersReview() {
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      let active = true;
+      let checking = false;
+
+      invalidateReview();
+
+      const generation = reviewGenerationRef.current;
+
+      async function admit() {
+        try {
+          const context = await requireReviewContext();
+
+          if (
+            !active ||
+            reviewGenerationRef.current !== generation
+          ) return;
+
+          reviewContextRef.current = context;
+          await load();
+        } catch {
+          if (
+            active &&
+            reviewGenerationRef.current === generation
+          ) invalidateReview();
+        }
+      }
+
+      admit();
+
+      const timer = setInterval(async () => {
+        const context = reviewContextRef.current;
+
+        if (!active || checking || !context) return;
+
+        checking = true;
+
+        try {
+          await requireReviewContext(context);
+        } catch {
+          if (
+            active &&
+            reviewGenerationRef.current === generation
+          ) invalidateReview();
+        } finally {
+          checking = false;
+        }
+      }, 250);
+
+      return () => {
+        active = false;
+        clearInterval(timer);
+        invalidateReview();
+      };
     }, [])
   );
 
   async function load() {
+    const generation = reviewGenerationRef.current;
+    const expected = reviewContextRef.current;
+
+    if (!expected) return;
+
+    try {
+      await requireReviewContext(expected);
+
+      if (reviewGenerationRef.current !== generation) return;
     const saved = await loadBasketExecution();
+
+    await requireReviewContext(expected);
+
+    if (reviewGenerationRef.current !== generation) return;
+
+    if (saved && (
+      String(saved.executionMode || "").toUpperCase() !== "PRACTICE" ||
+      saved.advisoryOnly === true
+    )) {
+      throw new Error("PRACTICE_EXECUTION_REQUIRED");
+    }
 
     /*
      * PC-031B4M7C5D7F5J2C1:
@@ -113,6 +243,11 @@ export default function OrdersReview() {
      */
     setExecution(saved);
     await refreshBrokerEligibility(saved);
+    } catch {
+      if (reviewGenerationRef.current === generation) {
+        invalidateReview();
+      }
+    }
   }
 
   const orders = execution?.orders || [];
@@ -871,7 +1006,7 @@ export default function OrdersReview() {
     const title = "Prepare Order Handoff";
     const message = isRealExecution
       ? `${reviewOrders.length} REAL order${reviewOrders.length === 1 ? "" : "s"} will be queued for broker routing. Queueing does not mean the broker has received or executed the order.`
-      : `${reviewOrders.length} Practice order${reviewOrders.length === 1 ? "" : "s"} will be queued for GateCEP Broker.`;
+      : `${reviewOrders.length} Practice order${reviewOrders.length === 1 ? "" : "s"} will be queued for GateCEP Demo Broker (GDB).`;
 
     if (
       Platform.OS === "web" &&
@@ -951,10 +1086,10 @@ export default function OrdersReview() {
       <Text style={styles.subtitle}>
         {isRealExecution
           ? "Review REAL orders before queueing them for broker routing. Queueing does not create broker receipt or execution evidence."
-          : "Review Practice orders before sending them through GateCEP Broker."}
+          : "Review Practice orders before submitting them to GateCEP Demo Broker (GDB) for simulation."}
       </Text>
 
-      <ActiveUserBanner />
+      <ActiveUserBanner mode={isRealExecution ? "REAL" : "PRACTICE"} />
 
       {recoveryOrders.length > 0 ? (
         <View style={styles.recoveryCard}>

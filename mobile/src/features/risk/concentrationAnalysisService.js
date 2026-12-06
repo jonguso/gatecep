@@ -556,6 +556,16 @@ export async function buildPortfolioConcentrationAnalysis() {
     getOrCreateRiskConfiguration()
   ]);
 
+  return calculatePortfolioConcentrationFromInputs({
+    allocation,
+    configuration
+  });
+}
+
+export function calculatePortfolioConcentrationFromInputs({
+  allocation,
+  configuration
+}) {
   if (
     !allocation ||
     allocation?.status ===

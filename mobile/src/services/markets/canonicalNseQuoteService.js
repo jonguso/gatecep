@@ -30,6 +30,74 @@ function ageMs(value) {
   return Number.isFinite(timestamp) ? Date.now() - timestamp : Infinity;
 }
 
+// Conservative latest expected completed weekday EOD session.
+// Exchange holidays require an independently verified calendar.
+function expectedEodDate(now = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Africa/Nairobi",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(now)
+      .filter(part => part.type !== "literal")
+      .map(part => [part.type, part.value])
+  );
+
+  const today = `${parts.year}-${parts.month}-${parts.day}`;
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+
+  const daysBack =
+    parts.weekday === "Sun" ? 2 :
+    parts.weekday === "Sat" ? 1 :
+    minutes < 15 * 60 + 20
+      ? parts.weekday === "Mon" ? 3 : 1
+      : 0;
+
+  const date = new Date(`${today}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - daysBack);
+
+  return date.toISOString().slice(0, 10);
+}
+
+function quoteStatus(snapshot, now = new Date()) {
+  if (
+    !snapshot ||
+    !Array.isArray(snapshot.quotes) ||
+    snapshot.quotes.length === 0
+  ) return "UNAVAILABLE";
+
+  if (
+    snapshot.valuationEligible !== true ||
+    SYNTHETIC_SOURCE.test(String(snapshot.source || ""))
+  ) return "UNAVAILABLE";
+
+  const marketDate = snapshot.marketDate;
+
+  if (
+    typeof marketDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(marketDate)
+  ) return "UNAVAILABLE";
+
+  const parsedDate = new Date(`${marketDate}T12:00:00Z`);
+  if (
+    !Number.isFinite(parsedDate.getTime()) ||
+    parsedDate.toISOString().slice(0, 10) !== marketDate
+  ) return "UNAVAILABLE";
+
+  const expectedDate = expectedEodDate(now);
+
+  if (marketDate > expectedDate) return "UNAVAILABLE";
+
+  return marketDate === expectedDate
+    ? "EOD"
+    : "STALE";
+}
+
 function normalizeRows(payload = {}) {
   const rows = Array.isArray(payload)
     ? payload
@@ -103,12 +171,15 @@ async function fetchSnapshot() {
   const quotes = normalizeRows(payload);
   if (!quotes.length) throw new Error("The NSE market feed returned no usable prices.");
   const snapshot = {
-    status: "LIVE",
+    status: "STALE",
     source,
-    generatedAt: payload?.generatedAt || new Date().toISOString(),
+    valuationEligible: true,
+    marketDate: payload?.marketDate || null,
+    generatedAt: payload?.generatedAt || null,
     receivedAt: new Date().toISOString(),
     quotes
   };
+  snapshot.status = quoteStatus(snapshot);
   memorySnapshot = snapshot;
   await userSetItem(CACHE_KEY, JSON.stringify(snapshot));
   return snapshot;
@@ -116,7 +187,9 @@ async function fetchSnapshot() {
 
 export async function loadCanonicalNseQuotes({ force = false } = {}) {
   const cached = await readCache();
-  if (!force && cached && ageMs(cached.receivedAt) < MIN_REFRESH_MS) return cached;
+  if (!force && cached && ageMs(cached.receivedAt) < MIN_REFRESH_MS) {
+    return { ...cached, status: quoteStatus(cached) };
+  }
   if (!inFlight) inFlight = fetchSnapshot().finally(() => { inFlight = null; });
   try {
     return await inFlight;
@@ -132,12 +205,22 @@ export async function loadCanonicalNseQuotes({ force = false } = {}) {
 }
 
 export function overlayCanonicalNseQuotes(holdings = [], snapshot = {}) {
-  const priceMap = buildNsePriceMap(snapshot);
+  // Verified EOD eligibility is independent of session freshness.
+  const classifiedStatus = quoteStatus(snapshot);
+  const eligible =
+    classifiedStatus === "EOD" || classifiedStatus === "STALE";
+  const valuationStatus =
+    eligible && snapshot?.status === "STALE"
+      ? "STALE"
+      : classifiedStatus;
+  const priceMap = eligible ? buildNsePriceMap(snapshot) : {};
   let updatedCount = 0;
   const enriched = (Array.isArray(holdings) ? holdings : []).map((holding) => {
     const ticker = symbol(holding?.symbol ?? holding?.ticker ?? holding?.code);
     const quote = priceMap[ticker];
-    if (!quote) return { ...holding, marketPriceStatus: "BROKER_VALUATION" };
+    if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) {
+      return { ...holding, marketPriceStatus: "BROKER_VALUATION" };
+    }
     const quantity = number(holding?.quantity ?? holding?.qty ?? holding?.shares) || 0;
     updatedCount += 1;
     return {
@@ -148,7 +231,7 @@ export function overlayCanonicalNseQuotes(holdings = [], snapshot = {}) {
       price: quote.price,
       marketValue: quantity * quote.price,
       currentValue: quantity * quote.price,
-      marketPriceStatus: snapshot?.status,
+      marketPriceStatus: valuationStatus,
       marketPriceSource: snapshot?.source,
       marketPriceUpdatedAt: quote.quotedAt || snapshot?.generatedAt
     };

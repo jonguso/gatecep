@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Modal,
   Platform,
@@ -15,6 +15,25 @@ import { router, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useAuth } from "../auth/hooks/useAuth";
+import {
+  readProductMode,
+  selectProductMode
+} from "../auth/realProductModeSession.uat01k1";
+import { getStoredAccessToken } from "../auth/storage/authStorage";
+import {
+  saveRealAccountSelection,
+  clearRealAccountSelection
+} from "../portfolio/api/realAccountSelection.uat11e";
+import {
+  readRealGrant,
+  clearRealGrant,
+  getRealGrantExpiry
+} from "../auth/realGrantSession.uat01j3";
+import {
+  getRealPortfolio,
+  getRealPortfolioAccounts,
+  RealReadAuthorizationError
+} from "../portfolio/api/realReadOnlyApi.uat01j3";
 import {
   loadPortfolioAccounts,
   loadUnifiedPortfolioRuntime
@@ -47,6 +66,58 @@ const PRACTICE_ACCOUNT = {
   isPractice: true
 };
 
+function buildAuthorizedAccountCatalog(result) {
+  if (!Array.isArray(result?.accounts)) {
+    throw new Error("REAL_ACCOUNT_CATALOG_INVALID");
+  }
+
+  const accounts = [];
+  const seen = new Set(["ALL"]);
+
+  for (const account of result.accounts) {
+    const broker = account?.broker;
+
+    if (
+      typeof broker !== "string" ||
+      !broker.trim() ||
+      broker !== broker.trim()
+    ) {
+      continue;
+    }
+
+    const identity = broker
+      .split("|")[0]
+      .trim()
+      .toUpperCase();
+
+    if (
+      /^(GDB|GATECEP.*|PRACTICE.*|DEMO.*|SIM|SIMULATION.*)$/
+        .test(identity) ||
+      account?.isPractice === true ||
+      account?.type === "PRACTICE" ||
+      account?.type === "DEMO" ||
+      seen.has(broker)
+    ) {
+      continue;
+    }
+
+    if (account?.type !== "BROKER" &&
+        account?.type !== "IMPORTED") {
+      continue;
+    }
+
+    seen.add(broker);
+
+    accounts.push({
+      ...account,
+      broker,
+      label: account.label || broker
+    });
+  }
+
+  return [PRACTICE_ACCOUNT, ALL_ACCOUNTS, ...accounts];
+}
+
 export default function PortfolioHomeScreen() {
   const { user } = useAuth();
   const { width, height } = useWindowDimensions();
@@ -55,8 +126,8 @@ export default function PortfolioHomeScreen() {
   const [hasVerifiedData, setHasVerifiedData] = useState(false);
   const [holdings, setHoldings] = useState([]);
   const [cash, setCash] = useState(0);
-  const [accounts, setAccounts] = useState([ALL_ACCOUNTS]);
-  const [selectedAccount, setSelectedAccount] = useState(ALL_ACCOUNTS);
+  const [accounts, setAccounts] = useState([PRACTICE_ACCOUNT]);
+  const [selectedAccount, setSelectedAccount] = useState(PRACTICE_ACCOUNT);
   const [practiceAvailable, setPracticeAvailable] = useState(false);
   const [dashboardSourceResolved, setDashboardSourceResolved] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -66,29 +137,140 @@ export default function PortfolioHomeScreen() {
   const [notice, setNotice] = useState(null);
   const [marketData, setMarketData] = useState(null);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const realRequestGeneration = useRef(0);
+  const realExpiryTimer = useRef(null);
+  const dashboardGeneration = useRef(0);
+  const selectedAccountRef = useRef(PRACTICE_ACCOUNT);
+  const authorizedAccountsRef = useRef([]);
+  const dashboardFocusedRef = useRef(false);
 
   useFocusEffect(useCallback(() => {
-    if (!dashboardSourceResolved) {
-      resolveInitialDashboardSource();
-      return undefined;
+    let active = true;
+    dashboardFocusedRef.current = true;
+    let refreshTimer = null;
+
+    const focusGeneration = ++dashboardGeneration.current;
+
+    const isCurrent = () =>
+      active &&
+      focusGeneration === dashboardGeneration.current;
+
+    async function activateDashboard() {
+      try {
+        setLoading(true);
+
+        // Never retain the previous mode's financial display.
+        setHoldings([]);
+        setCash(0);
+        setHasVerifiedData(false);
+        setMarketData(null);
+        setNotice(null);
+
+        const accessToken = await getStoredAccessToken();
+
+        if (!isCurrent()) return;
+
+        // Product selection is independent of REAL grant validity.
+        // An expired REAL grant must never select PRACTICE.
+        const selectedMode = readProductMode(accessToken);
+        const isRealSelected = selectedMode === "REAL";
+
+        const nextAccount =
+          isRealSelected ? ALL_ACCOUNTS : PRACTICE_ACCOUNT;
+
+        selectedAccountRef.current = nextAccount;
+        authorizedAccountsRef.current = [];
+
+        setAccounts(
+          isRealSelected
+            ? [PRACTICE_ACCOUNT, ALL_ACCOUNTS]
+            : [PRACTICE_ACCOUNT]
+        );
+
+        setAccountModalOpen(false);
+        setSelectedAccount(nextAccount);
+        setDashboardSourceResolved(true);
+
+        if (!isCurrent()) return;
+
+        if (isRealSelected) {
+          // The existing protected loader handles missing or
+          // expired grants by clearing REAL data and requiring
+          // password reauthentication.
+          await loadAuthorizedRealHome(focusGeneration);
+        } else {
+          // Explicit PRACTICE selection never reads REAL data.
+          await loadPracticeHome(focusGeneration);
+        }
+
+        if (!isCurrent()) return;
+
+        unreadAlertCount()
+          .then(count => {
+            if (isCurrent()) setUnreadAlerts(count);
+          })
+          .catch(() => {
+            if (isCurrent()) setUnreadAlerts(0);
+          });
+
+        if (isRealSelected && isNseMarketSessionOpen()) {
+          refreshTimer = setInterval(() => {
+            if (
+              isCurrent() &&
+              selectedAccountRef.current?.type !== "PRACTICE"
+            ) {
+              loadAuthorizedRealHome(focusGeneration);
+            }
+          }, 60000);
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+
+        setHoldings([]);
+        setCash(0);
+        setHasVerifiedData(false);
+        setMarketData(null);
+
+        setNotice({
+          status: "DASHBOARD_UNAVAILABLE",
+          message: error?.message || "Dashboard unavailable."
+        });
+
+        setLoading(false);
+      }
     }
 
-    loadHome(selectedAccount);
-    unreadAlertCount().then(setUnreadAlerts).catch(() => setUnreadAlerts(0));
+    void activateDashboard();
 
-    if (selectedAccount?.type === "PRACTICE") {
-      return undefined;
-    }
+    return () => {
+      active = false;
+      dashboardFocusedRef.current = false;
+      authorizedAccountsRef.current = [];
+      selectedAccountRef.current = PRACTICE_ACCOUNT;
 
-    if (!isNseMarketSessionOpen()) return undefined;
+      setAccounts([PRACTICE_ACCOUNT]);
+      setAccountModalOpen(false);
+      setPriceModalOpen(false);
+      setSelectedSector(null);
 
-    const refreshTimer = setInterval(
-      () => loadHome(selectedAccount),
-      60 * 1000
-    );
+      dashboardGeneration.current += 1;
+      realRequestGeneration.current += 1;
 
-    return () => clearInterval(refreshTimer);
-  }, [selectedAccount, dashboardSourceResolved]));
+      if (refreshTimer !== null) {
+        clearInterval(refreshTimer);
+      }
+
+      if (realExpiryTimer.current !== null) {
+        clearTimeout(realExpiryTimer.current);
+        realExpiryTimer.current = null;
+      }
+
+      setHoldings([]);
+      setCash(0);
+      setHasVerifiedData(false);
+      setMarketData(null);
+    };
+  }, []));
 
   async function resolveInitialDashboardSource() {
     try {
@@ -103,48 +285,276 @@ export default function PortfolioHomeScreen() {
 
       setPracticeAvailable(hasPractice);
 
-      let realAccounts = [];
+      // Ordinary login remains PRACTICE.
+      // Only a session-bound REAL grant permits REAL entry.
+      const accessToken = await getStoredAccessToken();
+      const selectedMode = readProductMode(accessToken);
 
-      try {
-        const accountResult = await loadPortfolioAccounts();
-        realAccounts = Array.isArray(accountResult?.accounts)
-          ? accountResult.accounts
-          : [];
-      } catch {
-        realAccounts = [];
-      }
-
-      /*
-       * New Practice-only investors enter Practice automatically.
-       * Existing investors with REAL account evidence remain REAL.
-       *
-       * This is source selection, not a fallback:
-       * a later REAL runtime failure never changes the selected source.
-       */
-      if (hasPractice && realAccounts.length === 0) {
-        setSelectedAccount(PRACTICE_ACCOUNT);
-      } else {
-        setSelectedAccount(ALL_ACCOUNTS);
-      }
+      setSelectedAccount(
+        selectedMode === "REAL"
+          ? ALL_ACCOUNTS
+          : PRACTICE_ACCOUNT
+      );
     } finally {
       setDashboardSourceResolved(true);
       setLoading(false);
     }
   }
 
-  async function loadHome(account = ALL_ACCOUNTS) {
-    if (account?.type === "PRACTICE") {
+  async function loadHome() {
+    if (selectedAccount?.type === "PRACTICE") {
       return loadPracticeHome();
     }
 
-    return loadRealHome(account);
+    return loadAuthorizedRealHome();
   }
 
-  async function loadPracticeHome() {
+  async function loadAuthorizedRealHome(
+    focusGeneration = dashboardGeneration.current
+  ) {
+    const requestedAccount = selectedAccountRef.current;
+
+    if (
+      !dashboardFocusedRef.current ||
+      focusGeneration !== dashboardGeneration.current ||
+      requestedAccount?.type === "PRACTICE"
+    ) {
+      return;
+    }
+
+    const requestedBroker = requestedAccount?.broker;
+
+    const requestGeneration = ++realRequestGeneration.current;
+
+    const isCurrent = () =>
+      focusGeneration === dashboardGeneration.current &&
+      requestGeneration === realRequestGeneration.current &&
+      dashboardFocusedRef.current &&
+      selectedAccountRef.current?.broker === requestedBroker;
+
+    const resetFinancialData = () => {
+      setHoldings([]);
+      setCash(0);
+      setHasVerifiedData(false);
+      setMarketData(null);
+    };
+
+    const redirectToReauth = () => {
+      if (!isCurrent()) return;
+
+      realRequestGeneration.current += 1;
+
+      if (realExpiryTimer.current !== null) {
+        clearTimeout(realExpiryTimer.current);
+        realExpiryTimer.current = null;
+      }
+
+      clearRealAccountSelection();
+      clearRealGrant();
+      authorizedAccountsRef.current = [];
+      setAccounts([]);
+      setAccountModalOpen(false);
+      setPriceModalOpen(false);
+      setSelectedSector(null);
+      resetFinancialData();
+      setLoading(false);
+      router.replace("/real-password-reauth");
+    };
+
+    try {
+      if (!isCurrent()) return;
+
+      setLoading(true);
+      resetFinancialData();
+
+      const accessToken = await getStoredAccessToken();
+      if (!isCurrent()) return;
+
+      const grant = readRealGrant(accessToken);
+      const expiry = getRealGrantExpiry(accessToken);
+
+      if (
+        !grant ||
+        !Number.isFinite(expiry) ||
+        expiry <= Date.now()
+      ) {
+        redirectToReauth();
+        return;
+      }
+
+      if (realExpiryTimer.current !== null) {
+        clearTimeout(realExpiryTimer.current);
+      }
+
+      realExpiryTimer.current = setTimeout(
+        redirectToReauth,
+        Math.max(0, expiry - Date.now())
+      );
+
+      if (readProductMode(accessToken) !== "REAL") {
+        throw new Error("REAL_PRODUCT_MODE_REQUIRED");
+      }
+
+      const [portfolio, accountResult] = await Promise.all([
+        getRealPortfolio({ broker: requestedBroker }),
+        getRealPortfolioAccounts()
+      ]);
+
+      if (!isCurrent()) return;
+
+      // Read-only market valuation; never persist broker changes.
+      const quoteSnapshot =
+        await loadCanonicalNseQuotes().catch(() => ({
+          status: "UNAVAILABLE",
+          source: null,
+          generatedAt: null,
+          quotes: []
+        }));
+
+      if (!isCurrent()) return;
+
+      const currentToken = await getStoredAccessToken();
+      if (!isCurrent()) return;
+
+      const currentGrant = readRealGrant(currentToken);
+      const currentExpiry = getRealGrantExpiry(currentToken);
+
+      if (
+        currentToken !== accessToken ||
+        readProductMode(currentToken) !== "REAL" ||
+        currentGrant !== grant ||
+        !currentGrant ||
+        !Number.isFinite(currentExpiry) ||
+        currentExpiry <= Date.now() ||
+        currentExpiry !== expiry
+      ) {
+        redirectToReauth();
+        return;
+      }
+
+      const accountCatalog =
+        buildAuthorizedAccountCatalog(accountResult);
+
+      if (
+        !accountCatalog.some(
+          account =>
+            account.type !== "PRACTICE" &&
+            account.broker === requestedBroker
+        )
+      ) {
+        throw new Error("REAL_ACCOUNT_NOT_AVAILABLE");
+      }
+
+      if (
+        !Array.isArray(portfolio?.holdings) ||
+        !Array.isArray(portfolio?.cashBalances)
+      ) {
+        throw new Error("REAL_PORTFOLIO_RESPONSE_INVALID");
+      }
+
+      const realHoldings = portfolio.holdings;
+
+      if (requestedBroker !== "ALL") {
+        if (
+          realHoldings.some(
+            holding => holding?.broker !== requestedBroker
+          ) ||
+          portfolio.cashBalances.some(
+            balance => balance?.broker !== requestedBroker
+          )
+        ) {
+          throw new Error("REAL_ACCOUNT_SCOPE_MISMATCH");
+        }
+      }
+
+      const cashValue =
+        portfolio?.availableCash ??
+        portfolio?.summary?.availableCash;
+
+      if (
+        cashValue == null ||
+        !Number.isFinite(Number(cashValue))
+      ) {
+        throw new Error("REAL_ACCOUNT_CASH_UNAVAILABLE");
+      }
+
+      const rawCash = Number(cashValue);
+
+      authorizedAccountsRef.current = accountCatalog;
+      setAccounts(accountCatalog);
+
+      if (!isCurrent()) return;
+
+      const realValuation = overlayCanonicalNseQuotes(
+        realHoldings,
+        quoteSnapshot
+      );
+
+      const updated = realValuation.updatedCount;
+      const total = realValuation.totalCount;
+      const appliedStatus = realValuation.holdings.some(
+        holding => holding.marketPriceStatus === "STALE"
+      ) ? "STALE" : "EOD";
+
+      setHoldings(realValuation.holdings);
+      setCash(Number.isFinite(rawCash) ? rawCash : 0);
+      saveRealAccountSelection(
+        accessToken,
+        requestedBroker
+      );
+
+      setHasVerifiedData(true);
+      setMarketData({
+        status: updated > 0
+          ? appliedStatus
+          : total > 0 ? "BROKER_VALUATION" : "UNAVAILABLE",
+        source: updated > 0
+          ? quoteSnapshot?.source || null
+          : total > 0 ? "BROKER_VALUATION" : null,
+        updatedAt: updated > 0
+          ? quoteSnapshot?.generatedAt || null
+          : null,
+        coverage: { updated, total },
+        marketDate: updated > 0
+          ? quoteSnapshot?.marketDate || null
+          : null
+      });
+      setNotice(null);
+    } catch (error) {
+      if (!isCurrent()) return;
+
+      resetFinancialData();
+
+      if (
+        error instanceof RealReadAuthorizationError ||
+        error?.status === 401 ||
+        error?.status === 403
+      ) {
+        redirectToReauth();
+        return;
+      }
+
+      setNotice({
+        status: "REAL_DATA_UNAVAILABLE",
+        message:
+          error?.message ||
+          "REAL portfolio data is unavailable."
+      });
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  }
+
+  async function loadPracticeHome(focusGeneration = dashboardGeneration.current) {
+    const isCurrent = () =>
+      focusGeneration === dashboardGeneration.current;
+
     try {
       setLoading(true);
 
       const context = await loadInvestorContext();
+      if (!isCurrent()) return;
+
       const practice = context?.practicePortfolio || {};
       const practiceHoldings = Array.isArray(practice?.holdings)
         ? practice.holdings
@@ -156,15 +566,8 @@ export default function PortfolioHomeScreen() {
         practiceHoldings.length > 0
       );
 
-      setAccounts((current) => {
-        const realAccounts = current.filter(
-          (item) => item?.type !== "PRACTICE"
-        );
-
-        return practiceHoldings.length
-          ? [PRACTICE_ACCOUNT, ...realAccounts]
-          : realAccounts;
-      });
+      authorizedAccountsRef.current = [];
+      setAccounts([PRACTICE_ACCOUNT]);
 
       /*
        * PC-031B4M7C5D7I6C
@@ -224,12 +627,18 @@ export default function PortfolioHomeScreen() {
           canonicalPracticeHoldings,
           quoteSnapshot
         );
+      if (!isCurrent()) return;
+
 
       setHoldings(practiceValuation.holdings);
       setCash(practiceCash);
 
       setMarketData({
-        status: quoteSnapshot?.status || "UNAVAILABLE",
+        status: practiceValuation.updatedCount > 0
+          ? practiceValuation.holdings.some(
+              holding => holding.marketPriceStatus === "STALE"
+            ) ? "STALE" : "EOD"
+          : "UNAVAILABLE",
         source: quoteSnapshot?.source || null,
         updatedAt:
           quoteSnapshot?.generatedAt ||
@@ -245,6 +654,8 @@ export default function PortfolioHomeScreen() {
       setHasVerifiedData(true);
       setNotice(null);
     } catch (error) {
+      if (!isCurrent()) return;
+
       setHoldings([]);
       setCash(0);
       setHasVerifiedData(false);
@@ -256,7 +667,9 @@ export default function PortfolioHomeScreen() {
           "Practice portfolio data is unavailable."
       });
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
+
+      
     }
   }
 
@@ -331,8 +744,77 @@ export default function PortfolioHomeScreen() {
   const isPractice = selectedAccount?.type === "PRACTICE";
 
   function selectAccount(account) {
-    setSelectedAccount(account);
     setAccountModalOpen(false);
+
+    if (
+      !dashboardFocusedRef.current ||
+      selectedAccountRef.current?.type === "PRACTICE"
+    ) {
+      return;
+    }
+
+    const authorizedAccount =
+      authorizedAccountsRef.current.find(
+        item =>
+          item.broker === account?.broker &&
+          item.type === account?.type
+      );
+
+    if (!authorizedAccount) {
+      return;
+    }
+
+    if (
+      selectedAccountRef.current?.broker ===
+        authorizedAccount.broker &&
+      selectedAccountRef.current?.type ===
+        authorizedAccount.type
+    ) {
+      return;
+    }
+
+    // Invalidate outstanding REAL requests before changing
+    // the displayed account or product.
+    realRequestGeneration.current += 1;
+
+    if (realExpiryTimer.current !== null) {
+      clearTimeout(realExpiryTimer.current);
+      realExpiryTimer.current = null;
+    }
+
+    setHoldings([]);
+    setCash(0);
+    setHasVerifiedData(false);
+    setMarketData(null);
+    setNotice(null);
+    setSelectedSector(null);
+    setSectorPage(0);
+    setPriceModalOpen(false);
+    setLoading(true);
+
+    if (authorizedAccount.type === "PRACTICE") {
+      const generation = ++dashboardGeneration.current;
+
+      clearRealAccountSelection();
+      clearRealGrant();
+      selectProductMode("PRACTICE");
+
+      authorizedAccountsRef.current = [];
+      selectedAccountRef.current = PRACTICE_ACCOUNT;
+
+      setAccounts([PRACTICE_ACCOUNT]);
+      setSelectedAccount(PRACTICE_ACCOUNT);
+
+      void loadPracticeHome(generation);
+      return;
+    }
+
+    selectedAccountRef.current = authorizedAccount;
+    setSelectedAccount(authorizedAccount);
+
+    void loadAuthorizedRealHome(
+      dashboardGeneration.current
+    );
   }
 
   return (
@@ -383,17 +865,17 @@ export default function PortfolioHomeScreen() {
         </View>
 
         <View style={styles.utilityRow}>
-          <Pressable style={styles.accountSelector} onPress={() => setAccountModalOpen(true)}>
+          {!isPractice && hasVerifiedData && (<Pressable style={styles.accountSelector} onPress={() => setAccountModalOpen(true)}>
             <View style={styles.accountCopy}><Text style={styles.accountLabel}>{isPractice ? "PRACTICE PORTFOLIO" : "REAL PORTFOLIO"}</Text><Text numberOfLines={1} style={styles.accountName}>{selectedAccount.label}</Text></View>
             <Text style={styles.accountChevron}>⌄</Text>
-          </Pressable>
+          </Pressable>)}
           {isPractice ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="View Practice market price status"
               style={[
                 styles.priceButton,
-                marketData?.status === "LIVE"
+                marketData?.status === "EOD" || marketData?.status === "LIVE"
                   ? styles.priceButtonLive
                   : marketData?.status === "STALE"
                     ? styles.priceButtonVerified
@@ -409,7 +891,7 @@ export default function PortfolioHomeScreen() {
                 numberOfLines={1}
                 style={styles.priceButtonValue}
               >
-                {marketData?.status === "LIVE"
+                {marketData?.status === "EOD" || marketData?.status === "LIVE"
                   ? "Current ✓"
                   : marketData?.status === "STALE"
                     ? "Last Verified ⓘ"
@@ -420,11 +902,20 @@ export default function PortfolioHomeScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="View verified market price status"
-              style={[styles.priceButton, marketData?.status === "LIVE" ? styles.priceButtonLive : styles.priceButtonVerified]}
+              style={[styles.priceButton, marketData?.status === "EOD" ? styles.priceButtonLive : styles.priceButtonVerified]}
               onPress={() => setPriceModalOpen(true)}
             >
               <Text style={styles.priceButtonLabel}>PRICES</Text>
-              <Text numberOfLines={1} style={styles.priceButtonValue}>{marketData?.status === "LIVE" ? "Current ✓" : marketData ? "Verified ⓘ" : "Unavailable"}</Text>
+              <Text numberOfLines={1} style={styles.priceButtonValue}>{marketData?.coverage?.updated > 0 &&
+    marketData.coverage.updated < marketData.coverage.total
+      ? "Partial Coverage ⓘ"
+      : marketData?.status === "EOD"
+    ? "Verified EOD ✓"
+    : marketData?.status === "STALE"
+      ? "Last Verified ⓘ"
+      : marketData?.status === "BROKER_VALUATION"
+        ? "Broker Valuation ⓘ"
+        : "Unavailable"}</Text>
             </Pressable>
           )}
         </View>
@@ -581,7 +1072,32 @@ export default function PortfolioHomeScreen() {
 
         <CoachInsightsHandoff isPractice={isPractice} />
 
-        <AccountModal visible={accountModalOpen} accounts={accounts} selected={selectedAccount} onSelect={selectAccount} onClose={() => setAccountModalOpen(false)} />
+        {isPractice ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Log in to REAL"
+            onPress={() => router.push("/real-password-reauth")}
+            style={styles.realLoginAction}
+          >
+            <View style={styles.flex}>
+              <Text style={styles.realLoginEyebrow}>
+                REAL PORTFOLIO ACCESS
+              </Text>
+
+              <Text style={styles.realLoginTitle}>
+                Log in to REAL
+              </Text>
+
+              <Text style={styles.realLoginDescription}>
+                Active subscription and password verification required.
+              </Text>
+            </View>
+
+            <Text style={styles.realLoginArrow}>›</Text>
+          </Pressable>
+        ) : null}
+
+        {!isPractice && hasVerifiedData && <AccountModal visible={accountModalOpen} accounts={accounts} selected={selectedAccount} onSelect={selectAccount} onClose={() => setAccountModalOpen(false)} />}
         <PriceStatusModal
           visible={priceModalOpen}
           marketData={marketData}
@@ -834,26 +1350,41 @@ function PriceStatusModal({
   onClose
 }) {
   const live = marketData?.status === "LIVE";
+  const eod = marketData?.status === "EOD";
   const stale = marketData?.status === "STALE";
+  const broker = marketData?.status === "BROKER_VALUATION";
   const coverage = marketData?.coverage;
 
-  const title = live
-    ? "Market prices current"
-    : stale
-      ? "Using last verified prices"
-      : "Price status unavailable";
+  const partial =
+    Number(coverage?.updated || 0) > 0 &&
+    Number(coverage?.updated || 0) <
+      Number(coverage?.total || 0);
+
+  const title = partial
+    ? "Partial verified market coverage"
+    : eod
+      ? "Verified NSE end-of-day prices"
+      : live
+        ? "Market prices current"
+        : stale
+          ? "Using last verified prices"
+          : broker
+            ? "Using broker valuations"
+            : "Price status unavailable";
 
   const explanation = isPractice
-    ? live
-      ? "Your Practice holdings are being valued with current verified market prices. Price movement changes the simulated portfolio value but never changes your recorded Practice trade cost."
+    ? eod || live
+      ? "Practice holdings use eligible verified NSE prices where available. Recorded Practice trades and cost basis remain unchanged."
       : stale
-        ? "Current market prices are temporarily unavailable. GateCEP is using the last verified prices for this Practice valuation and does not fabricate market movement."
-        : "GateCEP cannot verify market prices for this Practice portfolio right now. Your recorded Practice trades and cost basis remain unchanged."
-    : live
-      ? "The displayed holdings were valued using current verified market prices."
-      : marketData
-        ? "Where a genuine current quote was unavailable, GateCEP retained the latest verified broker valuation price. No price was fabricated."
-        : "GateCEP cannot confirm the current valuation source at this time.";
+        ? "Eligible last verified NSE prices are being used. These are not current market prices. Practice accounting remains unchanged."
+        : "Verified NSE prices are unavailable. Recorded Practice trades and cost basis remain unchanged."
+    : eod || live
+      ? "Matched holdings use verified NSE market prices. Unmatched holdings retain their broker-uploaded valuations."
+      : stale
+        ? "Matched holdings use eligible last verified NSE prices, not current prices. Unmatched holdings retain broker-uploaded valuations."
+        : broker
+          ? "Verified market prices were not applied. REAL holdings retain their broker-uploaded valuations."
+          : "Verified valuation data is unavailable.";
 
   return (
     <Modal
@@ -1022,6 +1553,41 @@ const styles = StyleSheet.create({
   sectorRowsPaneWide: { flex: 1.35, minWidth: 0, justifyContent: "center" },
   sectorRow: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 7, borderTopColor: "#1e293b", borderTopWidth: 1, paddingHorizontal: 4 }, sectorRowPressed: { backgroundColor: "#1e293b" }, dot: { width: 10, height: 10, borderRadius: 5 }, sectorDirection: { width: 13, fontWeight: "900", textAlign: "center" }, sectorUp: { color: "#86efac", fontWeight: "900", fontSize: 10 }, sectorDown: { color: "#fca5a5", fontWeight: "900", fontSize: 10 }, sectorFlat: { color: "#94a3b8", fontWeight: "900", fontSize: 10 }, sectorName: { color: "#e2e8f0", fontWeight: "800", flex: 1 }, sectorNumbers: { alignItems: "flex-end", minWidth: 64 }, sectorValue: { color: "white", fontWeight: "900", fontSize: 10 }, sectorWeight: { color: "#e2e8f0", fontWeight: "900", fontSize: 10, width: 43, textAlign: "right" }, sectorArrow: { color: "#67e8f9", fontWeight: "900", fontSize: 22 }, sectorPager: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 }, pagerButton: { flex: 1, minHeight: 42, borderRadius: 12, backgroundColor: "#1e293b", alignItems: "center", justifyContent: "center" }, pagerButtonDisabled: { opacity: 0.35 }, pagerText: { color: "#67e8f9", fontWeight: "900", fontSize: 11 }, pageStatus: { color: "#94a3b8", fontWeight: "800", fontSize: 10 },
   arrow: { color: "#c084fc", fontSize: 24, fontWeight: "900", marginLeft: 8 }, coachHandoff: { marginTop: 12, minHeight: 82, borderRadius: 18, borderWidth: 1, borderColor: "#164e63", backgroundColor: "#062033", paddingHorizontal: 15, paddingVertical: 13, flexDirection: "row", alignItems: "center" }, coachHandoffEyebrow: { color: "#67e8f9", fontSize: 9, fontWeight: "900" }, coachHandoffTitle: { color: "white", fontSize: 15, fontWeight: "900", marginTop: 3 }, coachHandoffText: { color: "#94a3b8", fontSize: 10, lineHeight: 14, marginTop: 4 }, coachHandoffArrow: { color: "#c084fc", fontSize: 28, fontWeight: "900", marginLeft: 12 },
+
+  realLoginAction: {
+    marginTop: 14,
+    minHeight: 72,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#0891b2",
+    backgroundColor: "#082f49",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    flexDirection: "row",
+    alignItems: "center"
+  },
+  realLoginEyebrow: {
+    color: "#67e8f9",
+    fontSize: 9,
+    fontWeight: "900"
+  },
+  realLoginTitle: {
+    color: "#ffffff",
+    fontSize: 16,
+    fontWeight: "900",
+    marginTop: 3
+  },
+  realLoginDescription: {
+    color: "#cbd5e1",
+    fontSize: 11,
+    marginTop: 4
+  },
+  realLoginArrow: {
+    color: "#67e8f9",
+    fontSize: 27,
+    fontWeight: "900",
+    marginLeft: 12
+  },
   holdingRow: { minHeight: 64, flexDirection: "row", alignItems: "center", borderBottomColor: "#1e293b", borderBottomWidth: 1, paddingVertical: 9 },
   holdingIdentityRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 7 },
   symbol: { color: "white", fontWeight: "900", fontSize: 16 },

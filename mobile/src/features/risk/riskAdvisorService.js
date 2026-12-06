@@ -1778,3 +1778,11 @@ export async function loadCoachGRiskActions() {
 
   return advice.recommendedActions;
 }
+
+export {
+  calculateConcentrationScore,
+  calculateStressScore,
+  calculateHistoricalRiskScore,
+  calculateOverallRiskScore,
+  getRiskGrade
+};

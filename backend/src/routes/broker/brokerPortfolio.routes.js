@@ -56,7 +56,9 @@ function isUnknown(value) {
   return !text || text === "unknown" || text === "n/a" || text === "na";
 }
 
-router.get("/:broker", async (req, res) => {
+const legacyBrokerEndpointRetired = (req, res) => res.status(410).json({ ok: false, error: "LEGACY_BROKER_ENDPOINT_RETIRED" });
+
+router.get("/:broker", legacyBrokerEndpointRetired, async (req, res) => {
   try {
     const broker = normalizeBroker(req.params.broker);
     const clientNumber = String(req.query.clientNumber || "").trim();

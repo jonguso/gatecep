@@ -236,8 +236,10 @@ export default function Index() {
           );
         }
 
-        const cloudProfileState =
-          await restoreInvestorProfileFromCloud();
+        const cloudProfileState = {
+          status: "PRACTICE_LOCAL_ONLY",
+          profile: null
+        };
 
         const context =
           await loadInvestorContext();

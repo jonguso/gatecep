@@ -1,25 +1,13 @@
-import jwt from "jsonwebtoken";
+import { productionSession } from "../modules/auth/productionSession.runtime.js";
+
+import {
+  registrationVerificationState
+} from "../modules/auth/registrationMfa.policy.js";
 
 import {
   findUserById
 } from "../modules/users/users.repository.js";
 
-
-function requiredJwtSecret() {
-  const secret = process.env.JWT_SECRET;
-
-  if (
-    typeof secret !== "string" ||
-    secret.length < 32 ||
-    secret === "dev-access-secret"
-  ) {
-    throw new Error(
-      "JWT_SECRET_CONFIGURATION_INVALID"
-    );
-  }
-
-  return secret;
-}
 
 function canonicalStatus(value) {
   return String(value || "")
@@ -49,22 +37,13 @@ export async function authRequired(
       });
     }
 
-    const payload =
-      jwt.verify(
-        token,
-        requiredJwtSecret()
-      );
-
-    const userId =
-      String(payload?.sub || "").trim();
-
-    if (!userId) {
-      return res.status(401).json({
-        ok: false,
-        error:
-          "Invalid or expired token"
-      });
+    let identity;
+    try {
+      identity = await productionSession.authenticate(token);
+    } catch {
+      return res.status(401).json({ ok: false, error: "Invalid or expired token" });
     }
+    const userId = identity.userId;
 
     const user =
       await findUserById(userId);
@@ -90,12 +69,41 @@ export async function authRequired(
       });
     }
 
+    const verification =
+      registrationVerificationState(user);
+
+    if (!verification.canLogin) {
+      if (
+        verification.reason ===
+          "REGISTRATION_VERIFICATION_REQUIRED"
+      ) {
+        return res.status(403).json({
+          ok: false,
+          error:
+            "REGISTRATION_VERIFICATION_REQUIRED",
+          message:
+            "Verify both your email address and phone number before continuing."
+        });
+      }
+
+      return res.status(403).json({
+        ok: false,
+        error: "ACCOUNT_DISABLED",
+        message: "Account access denied."
+      });
+    }
+
+    req.authSession = { id: identity.sessionId, userId };
+
     req.user = {
       id: user.id,
       email: user.email,
       username: user.username,
       firstName: user.firstName,
       lastName: user.lastName,
+      phoneNumber: user.phoneNumber ?? null,
+      emailVerifiedAt: user.emailVerifiedAt ?? null,
+      phoneVerifiedAt: user.phoneVerifiedAt ?? null,
       role:
         String(user.role || "")
           .trim()

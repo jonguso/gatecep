@@ -11,19 +11,38 @@ import {
   useWindowDimensions,
   View
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import {
-  applyRiskProfile,
-  getOrCreateRiskConfiguration
-} from "../src/features/risk/riskStore";
+  readRealRiskConfiguration,
+  saveRealRiskProfile
+} from "../src/features/risk/realRiskConfiguration.uat01r8p31h1";
+
+import {
+  calculateVerifiedRealRisk
+} from "../src/features/risk/authorizedRealRiskCalculations.uat01r8p31f";
+
+import {
+  loadAuthorizedRealAnalytics
+} from "../src/features/analytics/authorizedRealAnalytics.uat01k1";
+
+import {
+  getStoredAccessToken
+} from "../src/features/auth/storage/authStorage";
+
+import {
+  readProductMode
+} from "../src/features/auth/realProductModeSession.uat01k1";
+
+import {
+  readRealGrant,
+  getRealGrantExpiry
+} from "../src/features/auth/realGrantSession.uat01j3";
 import {
   listRiskProfiles,
   RISK_PROFILE_TYPES
 } from "../src/features/risk/riskProfiles";
-import {
-  buildCoachGRiskAdvice
-} from "../src/features/risk/riskAdvisorService";
+
 import {
   calculateResponsivePanelHeight,
   InvestorTopChromeHeader
@@ -90,6 +109,10 @@ const RISK_SECTIONS = [
 export default function PortfolioRiskScreen() {
   const params = useLocalSearchParams();
   const scrollRef = useRef(null);
+  const riskGeneration = useRef(0);
+  const riskFocused = useRef(false);
+  const riskExpiryTimer = useRef(null);
+  const riskIdentity = useRef(null);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -114,38 +137,231 @@ export default function PortfolioRiskScreen() {
       .filter(Boolean);
   }, []);
 
-  const loadData = useCallback(async ({ showFullLoader = true } = {}) => {
-    try {
-      showFullLoader ? setLoading(true) : setRefreshing(true);
-      setError("");
+  const clearRiskData = useCallback(() => {
+    setAdvisor(null);
+    setConfiguration(null);
+    setConcentration(null);
+    setDiversification(null);
+    setMetrics(null);
+    setStressTests(null);
+    setSelectedSector(null);
+  }, []);
 
-      await getOrCreateRiskConfiguration();
-      const result = await buildCoachGRiskAdvice();
-
-      setAdvisor(result || null);
-      setConfiguration(result?.sources?.configuration || null);
-      setConcentration(result?.sources?.concentration || null);
-      setDiversification(result?.sources?.diversification || null);
-      setMetrics(result?.sources?.metrics || null);
-      setStressTests(result?.sources?.stressTests || null);
-    } catch (loadError) {
-      console.error("Unable to load Portfolio Risk Dashboard:", loadError);
-      setError(loadError?.message || "Unable to load portfolio risk analytics.");
-      setAdvisor(null);
-      setConfiguration(null);
-      setConcentration(null);
-      setDiversification(null);
-      setMetrics(null);
-      setStressTests(null);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const clearRiskTimer = useCallback(() => {
+    if (riskExpiryTimer.current !== null) {
+      clearTimeout(riskExpiryTimer.current);
+      riskExpiryTimer.current = null;
     }
   }, []);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const assertRiskIdentity = useCallback(async identity => {
+    const token = await getStoredAccessToken();
+
+    if (
+      !riskFocused.current ||
+      !identity ||
+      token !== identity.token ||
+      readProductMode(token) !== "REAL" ||
+      readRealGrant(token) !== identity.grant ||
+      getRealGrantExpiry(token) !== identity.expiry ||
+      identity.expiry <= Date.now()
+    ) {
+      throw new Error("REAL_STEP_UP_REQUIRED");
+    }
+  }, []);
+
+  const loadData = useCallback(async ({ showFullLoader = true } = {}) => {
+    if (!riskFocused.current) return;
+
+    const generation = ++riskGeneration.current;
+    const current = () =>
+      riskFocused.current &&
+      riskGeneration.current === generation;
+
+    clearRiskTimer();
+    clearRiskData();
+    riskIdentity.current = null;
+    setError("");
+
+    if (showFullLoader) setLoading(true);
+    else setRefreshing(true);
+
+    try {
+      const token = await getStoredAccessToken();
+      if (!current()) return;
+
+      const grant = readRealGrant(token);
+      const expiry = getRealGrantExpiry(token);
+
+      if (
+        !token ||
+        readProductMode(token) !== "REAL" ||
+        !grant ||
+        !Number.isFinite(expiry) ||
+        expiry <= Date.now()
+      ) {
+        throw new Error("REAL_STEP_UP_REQUIRED");
+      }
+
+      const identity = { token, grant, expiry };
+
+      riskExpiryTimer.current = setTimeout(() => {
+        if (!current()) return;
+
+        ++riskGeneration.current;
+        riskIdentity.current = null;
+        clearRiskTimer();
+        clearRiskData();
+        setError("REAL_STEP_UP_REQUIRED");
+        setLoading(false);
+        setRefreshing(false);
+      }, Math.max(0, expiry - Date.now()));
+
+      const analytics = await loadAuthorizedRealAnalytics();
+      if (!current()) return;
+
+      await assertRiskIdentity(identity);
+      if (!current()) return;
+
+      const config = await readRealRiskConfiguration();
+      if (!current()) return;
+
+      await assertRiskIdentity(identity);
+      if (!current()) return;
+
+      const calculated = calculateVerifiedRealRisk(analytics);
+
+      if (
+        calculated?.evidence !== "VERIFIED_REAL_PORTFOLIO" ||
+        !calculated.portfolio ||
+        !Array.isArray(calculated.holdings) ||
+        !Array.isArray(calculated.sectors) ||
+        !Array.isArray(calculated.stress?.scenarios)
+      ) {
+        throw new Error("REAL_RISK_CONTRACT_INVALID");
+      }
+
+      await assertRiskIdentity(identity);
+      if (!current()) return;
+
+      const scenarios = calculated.stress.scenarios.map(scenario => ({
+        ...scenario,
+        currentPortfolioValue: calculated.portfolio.totalValue,
+        severity: "HYPOTHETICAL",
+        largestContributor: null
+      }));
+
+      riskIdentity.current = identity;
+
+      setConfiguration(config);
+
+      setConcentration(analytics.concentration ?? {
+        status: "PARTIAL",
+        portfolio: calculated.portfolio,
+        holdings: calculated.holdings,
+        sectors: calculated.sectors.map(sector => ({
+          ...sector,
+          limit: {
+            status: "NOT_EVALUATED",
+            limitValue: null
+          }
+        })),
+        concentration: calculated.concentration,
+        sectorConcentration: calculated.sectorConcentration,
+        alerts: [],
+        summary: null
+      });
+
+      setDiversification(analytics.diversification ?? null);
+
+      setMetrics({
+        status: "NOT_AVAILABLE",
+        history: {
+          status: "NOT_AVAILABLE",
+          returnObservations: null,
+          minimumPreliminaryReturns: null,
+          minimumReliableReturns: null
+        },
+        returns: {},
+        volatility: {},
+        drawdown: {},
+        ratios: {},
+        valueAtRisk: {},
+        alerts: []
+      });
+
+      setStressTests(analytics.stressTests ?? {
+        status: "HYPOTHETICAL",
+        portfolio: calculated.portfolio,
+        scenarios,
+        summary: null
+      });
+
+      setAdvisor(analytics.riskAssessment ? {
+      status: "PARTIAL",
+
+      health: {
+        overallScore:
+          analytics.riskAssessment.score,
+
+        grade:
+          analytics.riskAssessment.grade,
+
+        components:
+          analytics.riskAssessment.components
+      },
+
+      concentration:
+        analytics.concentration?.summary ?? null,
+
+      stress:
+        analytics.stressTests ?? null,
+
+      historicalRisk: null,
+
+      priorityIssue: null,
+
+      summary:
+        "Partial REAL risk assessment. Historical risk is unavailable. Stress scenarios are hypothetical.",
+
+      insights: [],
+
+      recommendedActions: []
+    } : null);
+    } catch (loadError) {
+      if (!current()) return;
+
+      console.error(
+        "Unable to load authorized REAL Portfolio Risk:",
+        loadError
+      );
+
+      riskIdentity.current = null;
+      clearRiskTimer();
+      clearRiskData();
+      setError(loadError?.message || "REAL_RISK_UNAVAILABLE");
+    } finally {
+      if (current()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [assertRiskIdentity, clearRiskData, clearRiskTimer]);
+
+  useFocusEffect(
+    useCallback(() => {
+      riskFocused.current = true;
+      loadData();
+
+      return () => {
+        riskFocused.current = false;
+        ++riskGeneration.current;
+        riskIdentity.current = null;
+        clearRiskTimer();
+        clearRiskData();
+      };
+    }, [loadData, clearRiskTimer, clearRiskData])
+  );
 
   const alerts = useMemo(() => {
     const values = [
@@ -210,8 +426,12 @@ export default function PortfolioRiskScreen() {
 
     try {
       setSwitchingProfile(profile.code);
-      await applyRiskProfile(profile.code);
+      const identity = riskIdentity.current;
+      await assertRiskIdentity(identity);
+      await saveRealRiskProfile(profile.code);
+      await assertRiskIdentity(identity);
       await loadData({ showFullLoader: false });
+      await assertRiskIdentity(riskIdentity.current);
       showMessage(
         "Portfolio Risk",
         `${profile.label} risk profile applied successfully.`
@@ -235,11 +455,37 @@ export default function PortfolioRiskScreen() {
     );
   }
 
+  if (error) {
+    return (
+      <View style={styles.centerScreen}>
+        <Text style={styles.loadingText}>
+          {error === "REAL_STEP_UP_REQUIRED"
+            ? "REAL access requires an active subscription and password reauthentication."
+            : "Verified REAL portfolio risk information is unavailable."}
+        </Text>
+        <Pressable onPress={() => router.replace("/(tabs)/dashboard")}>
+          <Text style={styles.loadingText}>Return to Dashboard</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   const portfolio =
     concentration?.portfolio || metrics?.portfolio || stressTests?.portfolio || {};
   const limits = configuration?.limits || {};
   const largestSector = concentration?.sectorConcentration?.largestSector || null;
-  const worstScenario = stressTests?.summary?.worstScenario || null;
+  const worstScenario =
+    Array.isArray(stressTests?.scenarios)
+      ? stressTests.scenarios.reduce(
+          (worst, scenario) =>
+            !worst ||
+            Number(scenario?.lossAmount ?? -1) >
+              Number(worst?.lossAmount ?? -1)
+              ? scenario
+              : worst,
+          null
+        )
+      : null;
   const activeSectionIndex = RISK_SECTIONS.findIndex(
     (section) => section.id === activeSection
   );
@@ -331,7 +577,7 @@ export default function PortfolioRiskScreen() {
                     ? ""
                     : "s"
                 }`
-              : "Within Limits"
+              : "Not assessed"
           }
           danger={
             concentration?.status === "LIMIT_BREACH"
@@ -388,7 +634,7 @@ export default function PortfolioRiskScreen() {
       <ScrollView style={styles.detailPanelScroll} contentContainerStyle={styles.detailPanelContent} nestedScrollEnabled showsVerticalScrollIndicator>
       <Section
         style={activeSection === "assessment" ? null : styles.hidden}
-        title="Coach G Risk Assessment"
+        title="Partial Coach G Risk Assessment"
         description="A consolidated assessment of concentration, diversification, stress resilience, and available historical evidence."
       >
         <View style={styles.heroDark}>
@@ -401,8 +647,9 @@ export default function PortfolioRiskScreen() {
               Risk Level: {formatLabel(advisor?.health?.grade?.riskLevel || "UNKNOWN")}
             </Text>
             <Text style={styles.heroDescription}>
-              {advisor?.health?.grade?.description ||
-                "Coach G risk guidance is not currently available."}
+              {advisor?.health?.overallScore != null
+      ? "Partial risk assessment. Historical risk remains unavailable; stress scenarios are hypothetical."
+      : "Risk assessment is not currently available."}
             </Text>
           </View>
         </View>
@@ -435,16 +682,16 @@ export default function PortfolioRiskScreen() {
           />
           <Row
             label="Concentration Breaches"
-            value={advisor?.concentration?.breached || 0}
+            value={advisor?.concentration?.breached ?? "N/A"}
             danger={Number(advisor?.concentration?.breached || 0) > 0}
           />
           <Row
             label="Concentration Warnings"
-            value={advisor?.concentration?.warnings || 0}
+            value={advisor?.concentration?.warnings ?? "N/A"}
           />
           <Row
             label="Historical Observations"
-            value={advisor?.historicalRisk?.returnObservations || 0}
+            value={advisor?.historicalRisk?.returnObservations ?? "N/A"}
           />
           <Row
             label="Stress Status"
@@ -465,11 +712,11 @@ export default function PortfolioRiskScreen() {
         >
           <Text style={styles.priorityLabel}>Highest-Priority Risk Issue</Text>
           <Text style={styles.priorityTitle}>
-            {advisor?.priorityIssue?.title || "No material risk issue"}
+            {advisor?.priorityIssue?.title || "Risk assessment not available"}
           </Text>
           <Text style={styles.cardText}>
             {advisor?.priorityIssue?.message ||
-              "The available portfolio risk checks did not identify a material issue."}
+              "A complete priority-issue assessment is not available."}
           </Text>
           <Text style={styles.prioritySeverity}>
             Severity: {formatLabel(advisor?.priorityIssue?.severity || "NONE")}
@@ -493,8 +740,8 @@ export default function PortfolioRiskScreen() {
           ))
         ) : (
           <SuccessCard
-            title="No Material Risk Insights"
-            message="Coach G did not identify an additional risk issue."
+            title="Risk insights not assessed"
+            message="A complete REAL risk assessment is not yet available."
           />
         )}
 
@@ -509,8 +756,8 @@ export default function PortfolioRiskScreen() {
           ))
         ) : (
           <SuccessCard
-            title="No Immediate Review Actions"
-            message="No additional Coach G risk-review action is currently required."
+            title="Review actions not assessed"
+            message="REAL risk-review actions have not yet been evaluated."
           />
         )}
       </Section>
@@ -532,7 +779,7 @@ export default function PortfolioRiskScreen() {
         </View>
 
         {profiles.map((profile) => {
-          const active = configuration?.profileType === profile.code;
+          const active = configuration?.profileCode === profile.code;
           const processing = switchingProfile === profile.code;
 
           return (
@@ -591,7 +838,7 @@ export default function PortfolioRiskScreen() {
       <Section
         style={activeSection === "profile" ? null : styles.hidden}
         title="Configured Risk Limits"
-        description="Current portfolio analytics are evaluated against these thresholds."
+        description="Saved REAL risk thresholds used in available concentration and stress assessments."
       >
         <LimitGrid limits={limits} />
       </Section>
@@ -609,6 +856,7 @@ export default function PortfolioRiskScreen() {
               concentration?.sectorConcentration?.largestSectorPercentage || 0
             ).toFixed(2)}%`}
             danger={
+              concentration?.status === "LIMIT_BREACH" &&
               Number(
                 concentration?.sectorConcentration?.largestSectorPercentage || 0
               ) > Number(limits?.maximumSectorPercentage || 0)
@@ -698,7 +946,7 @@ export default function PortfolioRiskScreen() {
         description="Combines holding count, concentration, HHI, effective holdings, and sector distribution."
       >
         <View style={styles.scoreHero}>
-          <Text style={styles.scoreHeroValue}>{diversification?.score || 0}</Text>
+          <Text style={styles.scoreHeroValue}>{diversification?.score ?? "N/A"}</Text>
           <Text style={styles.muted}>/100</Text>
           <Text style={styles.scoreHeroGrade}>
             {diversification?.grade?.label || "Not Available"}
@@ -745,8 +993,8 @@ export default function PortfolioRiskScreen() {
           </>
         ) : (
           <SuccessCard
-            title="No Diversification Actions"
-            message="No immediate diversification improvement actions were generated."
+            title="Diversification actions not assessed"
+            message="REAL diversification improvement actions have not yet been evaluated."
           />
         )}
       </Section>
@@ -754,7 +1002,7 @@ export default function PortfolioRiskScreen() {
       <Section
         style={activeSection === "history" ? null : styles.hidden}
         title="Historical Risk Metrics"
-        description="Calculated only from genuine Portfolio Event Ledger valuation history."
+        description="Historical REAL risk metrics require verified REAL valuation history; they are not currently available."
       >
         <View style={styles.darkCard}>
           <Row
@@ -763,15 +1011,15 @@ export default function PortfolioRiskScreen() {
           />
           <Row
             label="Return Observations"
-            value={metrics?.history?.returnObservations || 0}
+            value={metrics?.history?.returnObservations ?? "N/A"}
           />
           <Row
             label="Required for Preliminary"
-            value={metrics?.history?.minimumPreliminaryReturns || 0}
+            value={metrics?.history?.minimumPreliminaryReturns ?? "N/A"}
           />
           <Row
             label="Required for Reliable"
-            value={metrics?.history?.minimumReliableReturns || 0}
+            value={metrics?.history?.minimumReliableReturns ?? "N/A"}
           />
         </View>
 
@@ -841,7 +1089,7 @@ export default function PortfolioRiskScreen() {
           />
           <Row
             label="Loss Percentage"
-            value={`${Number(worstScenario?.lossPercentage || 0).toFixed(2)}%`}
+            value={worstScenario?.lossPercentage == null ? "N/A" : `${Number(worstScenario.lossPercentage).toFixed(2)}%`}
             danger
           />
           <Row
@@ -850,7 +1098,7 @@ export default function PortfolioRiskScreen() {
           />
           <Row
             label="Severity"
-            value={formatLabel(worstScenario?.severity || "NONE")}
+            value={worstScenario ? "Hypothetical scenario" : "Not available"}
           />
           <Row
             label="Largest Contributor"
@@ -897,8 +1145,8 @@ export default function PortfolioRiskScreen() {
           ))
         ) : (
           <SuccessCard
-            title="No Alerts"
-            message="No risk alerts match the selected filter."
+            title="No evaluated alerts"
+            message="REAL risk policy alerts have not yet been evaluated."
           />
         )}
       </Section>
@@ -949,8 +1197,8 @@ function Section({ title, description, children, style }) {
 function ScoreCircle({ value, color }) {
   return (
     <View style={[styles.scoreCircle, { borderColor: color }]}>
-      <Text style={styles.scoreCircleValue}>{Number(value || 0)}</Text>
-      <Text style={styles.scoreCircleMax}>/100</Text>
+      <Text style={styles.scoreCircleValue}>{Number.isFinite(value) ? value : "N/A"}</Text>
+      {Number.isFinite(value) ? <Text style={styles.scoreCircleMax}>/100</Text> : null}
     </View>
   );
 }

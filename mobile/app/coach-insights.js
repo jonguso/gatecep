@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
 import {
   Alert,
+  Platform,
   Modal,
   Pressable,
   ScrollView,
@@ -48,6 +49,8 @@ export default function Coach() {
 
   const [showSimulator, setShowSimulator] = useState(false);
   const [showResults, setShowResults] = useState(false);
+  const [practiceExecutionWarning, setPracticeExecutionWarning] =
+    useState(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -283,21 +286,22 @@ export default function Coach() {
       ) === true;
 
     if (hasActiveExecution) {
-      Alert.alert(
-        "Practice Execution Already Active",
-        "Complete or resume the current Practice execution before creating another Coach G basket. The current execution has not been replaced.",
-        [
-          {
-            text: "Cancel",
-            style: "cancel"
-          },
+      const title = "Practice Execution Already Active";
+      const message =
+        "Complete or resume the current Practice execution before creating another Coach G basket. The current execution has not been replaced.";
+
+      if (Platform.OS === "web") {
+        setPracticeExecutionWarning({ title, message });
+      } else {
+        Alert.alert(title, message, [
+          { text: "Cancel", style: "cancel" },
           {
             text: "Open Current Execution",
             onPress: () =>
               router.push("/basket-execution")
           }
-        ]
-      );
+        ]);
+      }
       return;
     }
 
@@ -333,7 +337,7 @@ export default function Coach() {
       "COACH_G_SIMULATION",
       {
         executionMode: "PRACTICE",
-        brokerId: "GATECEP_PRACTICE",
+        brokerId: "GDB",
         brokerAccountId: null
       }
     );
@@ -471,7 +475,7 @@ router.push("/basket-execution");
 
       </View>
 
-      <ActiveUserBanner />
+      <ActiveUserBanner mode="PRACTICE" />
 
       <View style={styles.practiceBanner}>
         <Text style={styles.practiceLabel}>PRACTICE ONLY</Text>
@@ -590,6 +594,8 @@ router.push("/basket-execution");
         projectedValue={value + Number(amount || 0)}
         saveRecommendation={saveRecommendation}
         createTradeBasketFromRecommendation={createTradeBasketFromRecommendation}
+        practiceExecutionWarning={practiceExecutionWarning}
+        setPracticeExecutionWarning={setPracticeExecutionWarning}
         setSelectedSector={setSelectedSector}
         showResults={showResults}
         setShowResults={setShowResults}
@@ -652,6 +658,8 @@ function SimulatorModal({
   projectedValue,
   saveRecommendation,
   createTradeBasketFromRecommendation,
+  practiceExecutionWarning,
+  setPracticeExecutionWarning,
   setSelectedSector
 }) {
   const { width } = useWindowDimensions();
@@ -779,6 +787,40 @@ function SimulatorModal({
                     ))}
                 </View>
                 
+                {practiceExecutionWarning ? (
+                  <View style={styles.practiceExecutionWarning}>
+                    <Text style={styles.practiceExecutionWarningTitle}>
+                      {practiceExecutionWarning.title}
+                    </Text>
+                    <Text style={styles.practiceExecutionWarningText}>
+                      {practiceExecutionWarning.message}
+                    </Text>
+                    <View style={styles.practiceExecutionWarningActions}>
+                      <Pressable
+                        style={styles.secondary}
+                        onPress={() =>
+                          setPracticeExecutionWarning(null)
+                        }
+                      >
+                        <Text style={styles.primaryText}>Cancel</Text>
+                      </Pressable>
+                      <Pressable
+                        style={styles.primary}
+                        onPress={() => {
+                          setPracticeExecutionWarning(null);
+                          setShowResults(false);
+                          onClose();
+                          router.push("/basket-execution");
+                        }}
+                      >
+                        <Text style={styles.primaryText}>
+                          Open Current Execution
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+
                 <Pressable
                   style={styles.primary}
                   onPress={createTradeBasketFromRecommendation}
@@ -1145,6 +1187,30 @@ const styles = StyleSheet.create({
     color: "white",
     textAlign: "center",
     fontWeight: "900"
+  },
+  practiceExecutionWarning: {
+    marginTop: 16,
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: "#221a09",
+    borderColor: "#a16207",
+    borderWidth: 1
+  },
+  practiceExecutionWarningTitle: {
+    color: "#facc15",
+    fontSize: 16,
+    fontWeight: "900"
+  },
+  practiceExecutionWarningText: {
+    color: "#fef3c7",
+    marginTop: 8,
+    lineHeight: 20
+  },
+  practiceExecutionWarningActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+    marginTop: 14
   },
   resultCard: {
     marginTop: 18,

@@ -1195,7 +1195,7 @@ function buildPracticeHoldings(
               security.sector,
 
             quantity:
-              String(quantity),
+              quantity,
 
             averagePrice:
               String(price),

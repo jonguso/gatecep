@@ -14,7 +14,9 @@ import {
 
 const router = express.Router();
 
-router.get("/:broker", async (req, res) => {
+const legacyBrokerEndpointRetired = (req, res) => res.status(410).json({ ok: false, error: "LEGACY_BROKER_ENDPOINT_RETIRED" });
+
+router.get("/:broker", legacyBrokerEndpointRetired, async (req, res) => {
   try {
     const broker = String(req.params.broker || "AIB-AXYS").toUpperCase();
 

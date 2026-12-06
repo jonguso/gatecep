@@ -7,6 +7,8 @@ const USER_FIELDS = `
   first_name AS "firstName",
   last_name AS "lastName",
   phone_number AS "phoneNumber",
+  email_verified_at AS "emailVerifiedAt",
+  phone_verified_at AS "phoneVerifiedAt",
   role,
   status,
   password_hash AS "passwordHash",

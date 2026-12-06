@@ -6,11 +6,10 @@ export function registerLivePortfolioSocket(io) {
 }
 
 export function emitPortfolioUpdate(payload = {}) {
-  if (!ioRef) return;
-
-  ioRef.emit("portfolio:update", {
-    ok: true,
-    ...payload,
-    emittedAt: new Date().toISOString()
-  });
+  // NAV-REAL-08F9Y2A-R1:
+  // REAL investor data must not be broadcast globally.
+  // Owner-scoped delivery requires authenticated sessions
+  // and valid REAL grants before it can be enabled.
+  void payload;
+  return;
 }

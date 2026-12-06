@@ -1,5 +1,7 @@
 import { buildRealOrderBrokerEligibility } from "./brokerExecutionEligibilityService";
-import { userGetItem, userSetItem } from "../auth/userStorage";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getStoredAccessToken, getStoredUser } from "../../features/auth/storage/authStorage";
+import { readProductMode } from "../../features/auth/realProductModeSession.uat01k1";
 import { placeBrokerOrder } from "../brokers/brokerAdapters";
 import { loadBrokerAccounts } from "../brokers/brokerAccountStore";
 import { loadTradeBasket } from "./tradeBasketStore";
@@ -19,7 +21,38 @@ import {
   isCurrentNseSecurity
 } from "../../utils/nseSecurityMaster";
 
-const ACTIVE_BASKET_EXECUTION_KEY = "activeBasketExecution";
+const ACTIVE_BASKET_EXECUTION_KEY = "practiceActiveBasketExecution.uat14b2c1";
+const PREVIOUS_EXECUTION_KEY = "activeBasketExecution";
+
+function isPracticeRecord(record) {
+  const valid = value => value && value.executionMode === "PRACTICE" &&
+    value.brokerId === "GDB" && value.advisoryOnly !== true &&
+    value.scenarioFundingOnly !== true && value.isPractice !== false &&
+    value.practicePortfolioMutationAllowed !== false &&
+    value.brokerExecutionConfirmed !== true;
+  return valid(record) && Array.isArray(record.orders) && record.orders.every(valid);
+}
+
+async function practiceIdentity() {
+  const token = await getStoredAccessToken();
+  const user = await getStoredUser();
+  const owner = String(user?.id || "").trim().toLowerCase();
+  if (!token || !owner || ["guest", "demo"].includes(owner) ||
+      user?.role !== "USER" || readProductMode(token) !== "PRACTICE") {
+    throw Error("PRACTICE_SESSION_REQUIRED");
+  }
+  return { token, owner };
+}
+async function assertPracticeIdentity(identity) {
+  const current = await practiceIdentity();
+  if (current.token !== identity.token || current.owner !== identity.owner)
+    throw Error("PRACTICE_SESSION_CHANGED");
+}
+async function writePracticeExecution(value, identity) {
+  await assertPracticeIdentity(identity);
+  await AsyncStorage.setItem(`gatecep:${identity.owner}:${ACTIVE_BASKET_EXECUTION_KEY}`, value);
+}
+
 
 // PC-031A8:
 // Prevent two callers in the same running app from submitting the
@@ -160,6 +193,7 @@ async function prepareExecutionForRelease(
 }
 
 export async function createBasketExecution({ forceNew = false } = {}) {
+  const identity = await practiceIdentity();
   const existing = await loadBasketExecution();
   const hasActiveExecution =
     existing?.orders?.some((order) => isActiveOrder(order.status)) === true;
@@ -210,10 +244,12 @@ export async function createBasketExecution({ forceNew = false } = {}) {
     return null;
   }
 
-  const newExecutionMode =
-    canonicalExecutionMode(
-      basket.executionMode || "PRACTICE"
-    );
+  await assertPracticeIdentity(identity);
+  if (basket.executionMode !== "PRACTICE" || basket.advisoryOnly === true ||
+      basket.items.some(item => item.advisoryOnly === true || item.scenarioFundingOnly === true ||
+        (item.executionMode != null && item.executionMode !== "PRACTICE")))
+    throw Error("PRACTICE_BASKET_REQUIRED");
+  const newExecutionMode = "PRACTICE";
 
   if (newExecutionMode === "PRACTICE") {
     const basketBrokerId =
@@ -291,38 +327,36 @@ export async function createBasketExecution({ forceNew = false } = {}) {
     orders
   });
 
-  await userSetItem(ACTIVE_BASKET_EXECUTION_KEY, JSON.stringify(execution));
+  if (!isPracticeRecord(execution)) throw Error("PRACTICE_EXECUTION_REQUIRED");
+  await writePracticeExecution(JSON.stringify(execution), identity);
 
   return execution;
 }
 
 export async function loadBasketExecution() {
-  const raw = await userGetItem(ACTIVE_BASKET_EXECUTION_KEY);
-
+  const identity = await practiceIdentity();
+  const prefix = `gatecep:${identity.owner}:`;
+  let raw = await AsyncStorage.getItem(prefix + ACTIVE_BASKET_EXECUTION_KEY);
+  if (raw === null) raw = await AsyncStorage.getItem(prefix + PREVIOUS_EXECUTION_KEY);
+  await assertPracticeIdentity(identity);
   if (!raw) return null;
-
   try {
     const parsed = JSON.parse(raw);
-    return parsed?.orders?.length ? normalizeExecution(parsed) : null;
-  } catch {
-    return null;
-  }
+    return isPracticeRecord(parsed) && parsed.orders.length ? normalizeExecution(parsed) : null;
+  } catch { return null; }
 }
 
 export async function saveBasketExecution(execution) {
   if (!execution) return null;
-
-  const next = normalizeExecution({
-    ...execution,
-    updatedAt: new Date().toISOString()
-  });
-
-  await userSetItem(ACTIVE_BASKET_EXECUTION_KEY, JSON.stringify(next));
-
+  const identity = await practiceIdentity();
+  if (!isPracticeRecord(execution)) throw Error("PRACTICE_EXECUTION_REQUIRED");
+  const next = normalizeExecution({...execution, updatedAt: new Date().toISOString()});
+  await writePracticeExecution(JSON.stringify(next), identity);
   return next;
 }
 
 export async function clearBasketExecution() {
+  const identity = await practiceIdentity();
   const execution =
     await loadBasketExecution();
 
@@ -346,10 +380,7 @@ export async function clearBasketExecution() {
     execution
   );
 
-  await userSetItem(
-    ACTIVE_BASKET_EXECUTION_KEY,
-    ""
-  );
+  await writePracticeExecution("", identity);
 
   return execution;
 }
@@ -359,6 +390,7 @@ export async function updateExecutionOrder(orderId, patch = {}) {
 
   if (!execution) return null;
 
+  if (patch.executionMode != null && patch.executionMode !== "PRACTICE") throw Error("PRACTICE_EXECUTION_REQUIRED");
   const orders = execution.orders.map((order) =>
     order.id === orderId
       ? normalizeOrder({
@@ -668,10 +700,8 @@ export async function routeExecutionOrder(orderId, broker = {}) {
   });
 }
 
-function canonicalExecutionMode(value = "PRACTICE") {
-  return String(value || "PRACTICE").toUpperCase() === "REAL"
-    ? "REAL"
-    : "PRACTICE";
+function canonicalExecutionMode(value) {
+  return String(value || "UNKNOWN").trim().toUpperCase();
 }
 
 function isPracticeBrokerIdentity(value = "") {
@@ -817,6 +847,7 @@ export async function routeExecutionOrderByMode(orderId) {
     });
   }
 
+  throw Error("REAL_EXECUTION_DISABLED");
   const realRoutingStatus = String(order?.status || "").toUpperCase();
   const realBrokerStatus = String(order?.brokerStatus || "").toUpperCase();
 

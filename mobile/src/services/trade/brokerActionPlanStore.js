@@ -1,10 +1,99 @@
-import { userGetItem, userSetItem } from "../auth/userStorage";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  getStoredAccessToken,
+  getStoredUser
+} from "../../features/auth/storage/authStorage";
+import {
+  readRealGrant
+} from "../../features/auth/realGrantSession.uat01j3";
+import {
+  readProductMode
+} from "../../features/auth/realProductModeSession.uat01k1";
 import { normalizeOrder } from "./basketExecutionStore";
 
 const BROKER_ACTION_PLAN_KEY = "brokerActionPlanExecution";
 
-export async function loadBrokerActionPlan() {
-  const raw = await userGetItem(BROKER_ACTION_PLAN_KEY);
+function denyRealAdvisoryAccess() {
+  const error = new Error("REAL_STEP_UP_REQUIRED");
+  error.code = "REAL_STEP_UP_REQUIRED";
+  throw error;
+}
+
+export async function requireRealAdvisoryContext(expected = null) {
+  const token = await getStoredAccessToken();
+
+  if (!token || readProductMode(token) !== "REAL") {
+    denyRealAdvisoryAccess();
+  }
+
+  const grant = readRealGrant(token);
+
+  if (!grant) {
+    denyRealAdvisoryAccess();
+  }
+
+  const user = await getStoredUser();
+  const ownerId = String(user?.id || "").trim().toLowerCase();
+
+  if (
+    !ownerId ||
+    ["guest", "demo"].includes(ownerId) ||
+    !/^[a-z0-9_-]+$/.test(ownerId) ||
+    String(user?.role || "").toUpperCase() !== "USER"
+  ) {
+    denyRealAdvisoryAccess();
+  }
+
+  const currentToken = await getStoredAccessToken();
+
+  if (
+    currentToken !== token ||
+    readProductMode(token) !== "REAL" ||
+    readRealGrant(token) !== grant
+  ) {
+    denyRealAdvisoryAccess();
+  }
+
+  if (
+    expected &&
+    (
+      expected.token !== token ||
+      expected.grant !== grant ||
+      expected.ownerId !== ownerId
+    )
+  ) {
+    denyRealAdvisoryAccess();
+  }
+
+  return {
+    token,
+    grant,
+    ownerId,
+    key: "gatecep:" + ownerId + ":" + BROKER_ACTION_PLAN_KEY
+  };
+}
+
+async function readAdvisoryRecord(context) {
+  await requireRealAdvisoryContext(context);
+
+  const raw = await AsyncStorage.getItem(context.key);
+
+  await requireRealAdvisoryContext(context);
+
+  return raw;
+}
+
+async function writeAdvisoryRecord(context, value) {
+  await requireRealAdvisoryContext(context);
+
+  await AsyncStorage.setItem(context.key, value);
+
+  await requireRealAdvisoryContext(context);
+}
+
+export async function loadBrokerActionPlan(expected = null) {
+  const context = await requireRealAdvisoryContext(expected);
+  const raw = await readAdvisoryRecord(context);
   if (!raw) return null;
   try {
     const plan = JSON.parse(raw);
@@ -14,7 +103,11 @@ export async function loadBrokerActionPlan() {
   }
 }
 
-export async function saveBrokerActionPlan(plan = {}) {
+export async function saveBrokerActionPlan(
+  plan = {},
+  expected = null
+) {
+  const context = await requireRealAdvisoryContext(expected);
   const now = new Date().toISOString();
   const orders = Array.isArray(plan?.orders)
     ? plan.orders.map((order, index) => normalizeOrder({
@@ -46,12 +139,46 @@ export async function saveBrokerActionPlan(plan = {}) {
     orders
   };
 
-  await userSetItem(BROKER_ACTION_PLAN_KEY, JSON.stringify(saved));
+  await writeAdvisoryRecord(context, JSON.stringify(saved));
   return saved;
 }
 
-export async function addBrokerActionPlanOrder(input = {}) {
-  const existing = await loadBrokerActionPlan();
+export async function addBrokerActionPlanOrder(
+  input = {},
+  expected = null
+) {
+  const context = await requireRealAdvisoryContext(expected);
+  const existing = await loadBrokerActionPlan(context);
+
+  if (existing && (
+    existing.executionMode !== "BROKER_HANDOFF_ONLY" ||
+    existing.advisoryOnly !== true ||
+    existing.brokerExecutionConfirmed === true ||
+    existing.realPortfolioMutationAllowed === true ||
+    existing.practicePortfolioMutationAllowed === true
+  )) {
+    const error = new Error("ADVISORY_PLAN_REVIEW_REQUIRED");
+    error.code = "ADVISORY_PLAN_REVIEW_REQUIRED";
+    throw error;
+  }
+
+  if (
+    existing &&
+    (
+      existing.advisoryOrigin !== "TRADE" ||
+      existing.goalContext ||
+      existing.scenarioFunding
+    )
+  ) {
+    const error = new Error(
+      "An existing advisory plan must be reviewed before starting an independent Trade recommendation."
+    );
+
+    error.code = "EXISTING_ADVISORY_PLAN";
+
+    throw error;
+  }
+
   const now = new Date().toISOString();
   const order = normalizeOrder({
     ...input,
@@ -69,19 +196,25 @@ export async function addBrokerActionPlanOrder(input = {}) {
   const orders = [...prior.filter((item) => !(item.symbol === order.symbol && item.side === order.side)), order];
   const plan = {
     id: existing?.id || `BROKER-PLAN-${Date.now()}`,
+    advisoryOrigin: "TRADE",
     executionMode: "BROKER_HANDOFF_ONLY",
     source: "COACH_G_ADVISORY",
     status: "REVIEW",
+    advisoryOnly: true,
+    brokerExecutionConfirmed: false,
+    realPortfolioMutationAllowed: false,
+    practicePortfolioMutationAllowed: false,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
     orders
   };
-  await userSetItem(BROKER_ACTION_PLAN_KEY, JSON.stringify(plan));
+  await writeAdvisoryRecord(context, JSON.stringify(plan));
   return plan;
 }
 
-export async function clearBrokerActionPlan() {
-  await userSetItem(BROKER_ACTION_PLAN_KEY, "");
+export async function clearBrokerActionPlan(expected = null) {
+  const context = await requireRealAdvisoryContext(expected);
+  await writeAdvisoryRecord(context, "");
 }
 
 export function buildBrokerActionPlanText(plan = {}) {

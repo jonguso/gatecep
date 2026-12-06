@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -12,9 +12,35 @@ import { router, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import {
-  aggregateUnifiedHoldingsBySymbol,
-  loadUnifiedPortfolioRuntime
+  aggregateUnifiedHoldingsBySymbol
 } from "../src/portfolio/unifiedPortfolioApi";
+
+import {
+  getRealPortfolio,
+  RealReadAuthorizationError
+} from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+
+import {
+  readRealAccountSelection
+} from "../src/features/portfolio/api/realAccountSelection.uat11e";
+
+import {
+  getStoredAccessToken
+} from "../src/features/auth/storage/authStorage";
+
+import {
+  readProductMode
+} from "../src/features/auth/realProductModeSession.uat01k1";
+
+import {
+  readRealGrant,
+  getRealGrantExpiry
+} from "../src/features/auth/realGrantSession.uat01j3";
+
+import {
+  loadCanonicalNseQuotes,
+  overlayCanonicalNseQuotes
+} from "../src/services/markets/canonicalNseQuoteService";
 import { calculatePortfolioSummary } from "../src/shared/portfolio/engine";
 import { ContainedPanel, StatusBanner } from "../src/components/mobile/MobileUI";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
@@ -28,35 +54,172 @@ export default function HoldingDetails() {
   const [notice, setNotice] = useState(null);
   const [selectedSecurity, setSelectedSecurity] = useState(null);
 
+  const [accountScope, setAccountScope] = useState(null);
+
+  const requestGeneration = useRef(0);
+  const focused = useRef(false);
+  const expiryTimer = useRef(null);
+
+  function clearFinancialData() {
+    setHoldings([]);
+    setHasVerifiedData(false);
+    setSelectedSecurity(null);
+    setAccountScope(null);
+  }
+
+  function clearExpiryTimer() {
+    if (expiryTimer.current !== null) {
+      clearTimeout(expiryTimer.current);
+      expiryTimer.current = null;
+    }
+  }
+
   useFocusEffect(useCallback(() => {
-    load();
+    focused.current = true;
+    void load();
+
+    return () => {
+      focused.current = false;
+      requestGeneration.current += 1;
+      clearExpiryTimer();
+      clearFinancialData();
+    };
   }, []));
 
   async function load() {
+    if (!focused.current) return;
+
+    const generation = ++requestGeneration.current;
+
+    const isCurrent = () =>
+      focused.current &&
+      requestGeneration.current === generation;
+
+    const requireReauthentication = () => {
+      if (!isCurrent()) return;
+
+      requestGeneration.current += 1;
+      clearExpiryTimer();
+      clearFinancialData();
+      setLoading(false);
+      router.replace("/real-password-reauth");
+    };
+
+    clearExpiryTimer();
+    clearFinancialData();
+    setNotice(null);
+    setLoading(true);
+
     try {
-      setLoading(true);
-      const result = await loadUnifiedPortfolioRuntime({ broker: "ALL" });
-      setHoldings(
-        aggregateUnifiedHoldingsBySymbol(
-          Array.isArray(result?.holdings) ? result.holdings : []
-        )
+      const accessToken = await getStoredAccessToken();
+
+      if (!isCurrent()) return;
+
+      if (readProductMode(accessToken) !== "REAL") {
+        requireReauthentication();
+        return;
+      }
+
+      const grant = readRealGrant(accessToken);
+      const expiry = getRealGrantExpiry(accessToken);
+
+      if (
+        !grant ||
+        !Number.isFinite(expiry) ||
+        expiry <= Date.now()
+      ) {
+        requireReauthentication();
+        return;
+      }
+
+      const broker = readRealAccountSelection(accessToken);
+
+      if (!broker) {
+        requireReauthentication();
+        return;
+      }
+
+      expiryTimer.current = setTimeout(
+        requireReauthentication,
+        Math.max(0, expiry - Date.now())
       );
+
+      const result = await getRealPortfolio({ broker });
+
+      if (!isCurrent()) return;
+
+      if (!Array.isArray(result?.holdings)) {
+        throw new Error("Invalid REAL holdings response.");
+      }
+
+      const quoteSnapshot =
+        await loadCanonicalNseQuotes().catch(() => ({
+          status: "UNAVAILABLE",
+          quotes: []
+        }));
+
+      if (!isCurrent()) return;
+
+      const currentAccessToken =
+        await getStoredAccessToken();
+
+      if (!isCurrent()) return;
+
+      if (
+        currentAccessToken !== accessToken ||
+        readProductMode(currentAccessToken) !== "REAL" ||
+        readRealGrant(currentAccessToken) !== grant ||
+        getRealGrantExpiry(currentAccessToken) !== expiry ||
+        expiry <= Date.now() ||
+        readRealAccountSelection(currentAccessToken) !== broker
+      ) {
+        requireReauthentication();
+        return;
+      }
+
+      const valuation = overlayCanonicalNseQuotes(
+        result.holdings,
+        quoteSnapshot
+      );
+
+      // Use the same per-position calculations as Dashboard
+      // before aggregating positions by security symbol.
+
+      const valuedPositions = calculatePortfolioSummary({
+        holdings: valuation.holdings,
+        cash: 0
+      }).holdings;
+
+      const securities =
+        aggregateUnifiedHoldingsBySymbol(valuedPositions);
+
+      setHoldings(securities);
+      setAccountScope(broker);
       setHasVerifiedData(true);
-      setNotice(result?.runtimeStatus && result.runtimeStatus !== "LIVE"
-        ? {
-            status: result.runtimeStatus,
-            message: result.runtimeMessage || "REAL holdings are temporarily unavailable."
-          }
-        : null);
+      setNotice(null);
+
     } catch (error) {
-      setHoldings([]);
-      setHasVerifiedData(false);
+      if (!isCurrent()) return;
+
+      clearFinancialData();
+
+      if (
+        error instanceof RealReadAuthorizationError ||
+        error?.status === 401 ||
+        error?.status === 403
+      ) {
+        requireReauthentication();
+        return;
+      }
+
       setNotice({
         status: error?.code || "REAL_DATA_UNAVAILABLE",
-        message: error?.message || "REAL holdings are unavailable."
+        message:
+          error?.message ||
+          "REAL holdings are unavailable."
       });
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }
 
@@ -97,7 +260,14 @@ export default function HoldingDetails() {
           </Pressable>
           <View style={styles.headerCopy}>
             <Text style={styles.title}>{selectedSecurity ? selectedSecurity.security.symbol || "Holding" : "Holdings"}</Text>
-            <Text style={styles.subtitle}>{selectedSecurity ? "REAL holding details" : `${securities.length} individual securities in your REAL portfolio`}</Text>
+            <Text style={styles.subtitle}>
+              {selectedSecurity
+                ? "REAL holding details"
+                : `${securities.length} individual securities in your REAL portfolio`}
+              {accountScope
+                ? ` • ${accountScope === "ALL" ? "All Accounts" : accountScope}`
+                : ""}
+            </Text>
           </View>
           <Pressable style={styles.homeAction} onPress={() => router.replace("/(tabs)/dashboard")}><Text style={styles.homeActionText}>Home</Text></Pressable>
         </View>
@@ -134,7 +304,7 @@ export default function HoldingDetails() {
         ) : securities.length === 0 ? (
           <View style={styles.empty}>
             <Text style={styles.emptyTitle}>No REAL securities available</Text>
-            <Text style={styles.muted}>Import, enter, or synchronize a REAL portfolio to populate this list.</Text>
+            <Text style={styles.muted}>No verified holdings are available for the selected REAL account.</Text>
             <Pressable style={styles.primary} onPress={() => router.push("/portfolio-sync-center")}>
               <Text style={styles.primaryText}>Open Portfolio Sync</Text>
             </Pressable>
@@ -153,7 +323,7 @@ export default function HoldingDetails() {
           </ContainedPanel>
         ) : (
           <ContainedPanel
-            title={`All Securities (${securities.length})`}
+            title={`Securities (${securities.length})`}
             subtitle="Tap one holding to inspect its broker position details"
             minHeight={380}
             maxHeight={720}

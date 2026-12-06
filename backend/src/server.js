@@ -1,9 +1,34 @@
+
+// REAL-RECOVERY-22B5-A — canonical REAL grant enforcement.
+import { authRequired } from "./middleware/authRequired.js";
+import {
+  realProductionGrantRequired
+} from "./middleware/realProductionGrant.r22b4.js";
+import {
+  classifyRealRequestPath
+} from "./middleware/realRoutePolicy.j4b2r28b2i.js";
+
 import express from "express";
+import { createAdditionalRealReadHold } from "./middleware/additionalRealReadHold.j4b2r28b2kr8.js";
+import { createRealMfaMountHold } from "./modules/auth/realMfaMountHold.r14ap3.js";
 import http from "http";
 import { Server } from "socket.io";
 import cors from "cors";
 import dotenv from "dotenv";
 import authRoutes from "./modules/auth/auth.routes.js";
+import {
+  createRealSubscriptionAdminIntegration
+} from "./modules/auth/realSubscriptionAdmin.integration.uat01j3.js";
+import {
+  createRealSubscriptionStatusRouter
+} from "./modules/auth/realSubscriptionStatus.p9h29f.candidate.js";
+import { pool } from "./database/db.js";
+import { findUserById } from "./modules/users/users.repository.js";
+import { createGatecepRegistrationMfa } from "./modules/auth/registrationMfa.composition.js";
+import { createRegistrationMfaProviders } from "./modules/auth/registrationMfa.providers.js";
+import { createRegistrationMfaRedisComposition } from "./modules/auth/registrationMfa.redisComposition.js";
+import { getRedisClient } from "./cache/redisClient.js";
+
 import usersRoutes from "./modules/users/users.routes.js";
 import adminRoutes from "./modules/admin/admin.routes.js";
 import investorDNARoutes from "./modules/investor-dna/investorDNA.routes.js";
@@ -21,8 +46,9 @@ import brokerSyncRoutes from "./modules/broker-adapters/brokerSync.routes.js";
 import transactionRoutes from "./modules/transactions/transaction.routes.js";
 import marketIntelligenceRoutes from "./modules/market-intelligence/marketIntelligence.routes.js";
 import marketCacheRoutes from "./modules/market-cache/marketCache.routes.js";
-import { getMarketCache } from "./modules/market-cache/marketCache.service.js";
+import { getMarketCache, refreshMarketCache } from "./modules/market-cache/marketCache.service.js";
 import { startMarketCacheScheduler } from "./modules/market-cache/marketCache.scheduler.js";
+import { collectVerifiedEodIfDue } from "./modules/market-cache/marketEodCollector.service.js";
 import { registerMarketCacheSocket } from "./modules/market-cache/marketCache.socket.js";
 import { registerLivePortfolioSocket } from "./modules/live-portfolio/livePortfolio.socket.js";
 import livePortfolioRoutes from "./modules/live-portfolio/livePortfolio.routes.js";
@@ -35,10 +61,7 @@ import fundamentalEvidenceRoutes from "./modules/fundamental-evidence/fundamenta
 import fundamentalReadRoutes from "./modules/fundamental-evidence/fundamentalRead.routes.js";
 import { startVerifiedNewsScheduler } from "./modules/verified-news/verifiedNews.scheduler.js";
 import { startRedis } from "./cache/redisClient.js";
-import {
-  registerActiveUser,
-  unregisterSocket
-} from "./modules/live-portfolio/livePortfolio.registry.js";
+import { unregisterSocket } from "./modules/live-portfolio/livePortfolio.registry.js";
 
 import brokerLinkRoutes from "./routes/broker/brokerLink.routes.js";
 import brokerReportRoutes from "./routes/broker/brokerReportImport.routes.js";
@@ -55,6 +78,106 @@ import starterBasketRoutes from "./routes/coachg/starterBasket.routes.js";
 import newInvestorPlanRoutes from "./routes/coachg/newInvestorPlan.routes.js";
 
 dotenv.config();
+
+function requiredJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+
+  if (
+    typeof secret !== "string" ||
+    secret.length < 32 ||
+    secret === "dev-access-secret"
+  ) {
+    throw new Error("JWT_SECRET_CONFIGURATION_INVALID");
+  }
+
+  return secret;
+}
+
+requiredJwtSecret();
+
+// REAL-J4B1: fail-closed production activation interlock.
+// REAL remains disabled until schema readiness and complete
+// authorization coverage are independently verified.
+function localRealUatAuthorized() {
+  const env = process.env;
+
+  return (
+    env.REAL_LOCAL_UAT_ENABLED === "true" &&
+    env.NODE_ENV === "development" &&
+    env.UAT_RELEASE === "HOLD" &&
+    env.RAILWAY_ENVIRONMENT == null &&
+    env.RAILWAY_PROJECT_ID == null &&
+    env.VERCEL == null &&
+    env.CI !== "true"
+  );
+}
+
+function deployedRealUatAuthorized() {
+  const env = process.env;
+
+  const projectId = env.RAILWAY_PROJECT_ID;
+  const environmentId = env.RAILWAY_ENVIRONMENT_ID;
+
+  return (
+    env.REAL_DEPLOYED_UAT_ENABLED === "true" &&
+    env.REAL_LOCAL_UAT_ENABLED === "false" &&
+    env.NODE_ENV === "production" &&
+    env.UAT_RELEASE === "AUTHORIZED" &&
+    env.VERCEL == null &&
+    typeof projectId === "string" &&
+    projectId.trim().length > 0 &&
+    typeof environmentId === "string" &&
+    environmentId.trim().length > 0 &&
+    projectId === env.GATECEP_UAT_PROJECT_ID &&
+    environmentId === env.GATECEP_UAT_ENVIRONMENT_ID
+  );
+}
+
+function realUatActivationAuthorized() {
+  return (
+    localRealUatAuthorized() ||
+    deployedRealUatAuthorized()
+  );
+}
+
+function enforceRealActivationHold() {
+  if (
+    process.env.REAL_ACCESS_ENABLED === "true" &&
+    !realUatActivationAuthorized()
+  ) {
+    throw new Error(
+      "REAL_ACCESS_ACTIVATION_BLOCKED_UAT_HOLD"
+    );
+  }
+}
+
+enforceRealActivationHold();
+
+// MFA-12L8D: opt-in live registration MFA. Never enable without verified
+// Resend/Twilio configuration, database schema, and end-to-end UAT.
+// Disabled by default. This setup does not send OTPs or query PostgreSQL.
+function installConfiguredRegistrationMfa() {
+  if (process.env.REGISTRATION_MFA_ENABLED !== "true") {
+    console.log("Registration MFA routes disabled (UAT HOLD)");
+    return;
+  }
+  const providers = createRegistrationMfaProviders({ config: process.env });
+  const redis = getRedisClient();
+  const limiter = createRegistrationMfaRedisComposition({ redis });
+  const integration = createGatecepRegistrationMfa({
+    pool,
+    loadUser: findUserById,
+    ...providers,
+    credentialSecret: process.env.REGISTRATION_CREDENTIAL_SECRET,
+    otpSecret: process.env.OTP_SECRET,
+    fingerprintSecret: process.env.OTP_FINGERPRINT_SECRET
+  });
+  limiter.install({ router: authRoutes, integration });
+  console.log("Registration MFA routes installed (explicitly enabled)");
+}
+installConfiguredRegistrationMfa();
+
+
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -93,6 +216,83 @@ app.get("/prices", (req, res) => {
 /*
  * Broker mirror / portfolio routes
  */
+// NAV-REAL-08F9Y2B2A
+// Superseded by canonical REAL route classification
+// and production session-bound grant enforcement.
+// Original HOLD implementation retained in Git history.
+
+/* J4-B2R28B-2K-R8: ADDITIONAL REAL READ HOLD */
+createRealMfaMountHold().install(app);
+// Additional REAL read HOLD superseded by canonical REAL grant boundary.
+
+// REAL-RECOVERY-22B5-A
+// Global REAL security boundary.
+// Existing HOLD middleware remains unchanged.
+
+app.use((req, res, next) => {
+  const classification =
+    classifyRealRequestPath(req.path);
+
+  if (classification === "OTHER") {
+    return next();
+  }
+
+  if (classification === "UNRESOLVED") {
+    return res.status(503).json({
+      ok: false,
+      code: "REAL_ROUTE_CLASSIFICATION_PENDING"
+    });
+  }
+
+  if (classification !== "REAL") {
+    return res.status(503).json({
+      ok: false,
+      code: "REAL_ROUTE_POLICY_INVALID"
+    });
+  }
+
+  // REAL access is never permitted through this
+  // local-UAT path without both explicit flags.
+  if (
+    process.env.REAL_ACCESS_ENABLED !== "true" ||
+    !realUatActivationAuthorized()
+  ) {
+    return res.status(503).json({
+      ok: false,
+      code: "REAL_LOCAL_UAT_NOT_AUTHORIZED"
+    });
+  }
+
+  // Initial UAT permits only the two existing
+  // REAL dashboard reads.
+  const allowed =
+    req.method === "GET" &&
+    (
+      req.path === "/user-portfolio" ||
+    req.path === "/user-portfolio/accounts" ||
+      req.path === "/user-cash"
+    );
+
+  if (!allowed) {
+    return res.status(503).json({
+      ok: false,
+      code: "REAL_LOCAL_UAT_ROUTE_HELD"
+    });
+  }
+
+  return authRequired(req, res, error => {
+    if (error) {
+      return next(error);
+    }
+
+    return realProductionGrantRequired(
+      req,
+      res,
+      next
+    );
+  });
+});
+
 app.use("/user-portfolio", portfolioRoutes);
 app.use("/user-cash", cashRoutes);
 app.use("/user-brokers", brokerLinksRoutes);
@@ -135,9 +335,26 @@ app.use("/starter-basket", starterBasketRoutes);
 app.use("/new-investor-plan", newInvestorPlanRoutes);
 
 
+app.use(
+  "/subscriptions",
+  createRealSubscriptionStatusRouter({
+    pool,
+    authRequired
+  })
+);
 app.use("/auth", authRoutes);
 app.use("/users", usersRoutes);
 app.use("/admin", adminRoutes);
+
+// R6N: subscription administration is disabled by default.
+// This gate is independent of investor REAL entry.
+if (process.env.REAL_SUBSCRIPTION_ADMIN_ENABLED === "true") {
+  app.use(
+    "/admin/real-subscriptions",
+    createRealSubscriptionAdminIntegration()
+  );
+}
+
 
 app.use((req, res) => {
   res.status(404).json({
@@ -151,7 +368,7 @@ app.use((req, res) => {
 app.use((error, req, res, next) => {
   res.status(500).json({
     ok: false,
-    error: error.message
+    error: "INTERNAL_ERROR"
   });
 });
 
@@ -169,13 +386,9 @@ registerMarketCacheSocket(io);
 registerLivePortfolioSocket(io);
 
 io.on("connection", (socket) => {
-const userId = socket.handshake.auth?.userId;
-
-if (userId) {
-  registerActiveUser(userId, socket.id);
-  console.log("Live portfolio user registered:", userId);
-}
-
+  // REAL-AUTH-07K-A2-R2:
+  // Client-supplied identities must never register REAL investors.
+  // REAL portfolio socket delivery remains disabled.
   console.log("Socket connected:", socket.id);
 
   socket.on("disconnect", () => {
@@ -184,14 +397,88 @@ if (userId) {
   });
 });
 
-server.listen(PORT, async () => {
-  console.log(`Gatecep backend running on ${PORT}`);
-  startRedis();
+async function startGatecepServer() {
+  const registrationMfaEnabled =
+    process.env.REGISTRATION_MFA_ENABLED === "true";
 
-  const schedulerStatus = startMarketCacheScheduler();
-  console.log(
-    `Market cache scheduler: running=${schedulerStatus.running}, interval=${schedulerStatus.intervalMs}ms`
-  );
-  const newsSchedulerStatus = startVerifiedNewsScheduler();
-  console.log(`Verified news scheduler: running=${newsSchedulerStatus.running}, interval=${newsSchedulerStatus.intervalMs || "disabled"}ms`);
+  if (registrationMfaEnabled) {
+    const redis = await startRedis();
+
+    if (!redis || redis.status !== "ready") {
+      throw new Error("REGISTRATION_MFA_REDIS_NOT_READY");
+    }
+  }
+
+  // Explicit loopback binding for local REAL UAT.
+  // Normal startup retains its existing binding.
+  const localRealUat =
+    process.env.REAL_ACCESS_ENABLED === "true" &&
+    localRealUatAuthorized();
+
+  const deployedRealUat =
+    process.env.REAL_ACCESS_ENABLED === "true" &&
+    deployedRealUatAuthorized();
+
+  const onListening = () => {
+    console.log(`Gatecep backend running on ${PORT}`);
+
+    if (!registrationMfaEnabled) {
+      void startRedis();
+    }
+
+    if (localRealUat) {
+      console.log("Local REAL UAT: news scheduler held");
+
+      // Automatic EOD collection is explicitly opt-in for local REAL UAT.
+      // Starting the scheduler may collect and publish prices when due.
+      if (process.env.REAL_UAT_EOD_COLLECTION_ENABLED === "true") {
+        const schedulerStatus = startMarketCacheScheduler();
+        console.log(
+          `Local REAL UAT market scheduler: running=${schedulerStatus.running}, interval=${schedulerStatus.intervalMs}ms`
+        );
+      } else {
+        console.log(
+          "Local REAL UAT: automatic market collection held"
+        );
+
+        void refreshMarketCache()
+          .then((result) => {
+            console.log(
+              `Local REAL UAT market cache initialized: ${result.count} quotes from ${result.provider}`
+            );
+          })
+          .catch((error) => {
+            console.error(
+              "Local REAL UAT market cache initialization failed:",
+              error?.message || String(error)
+            );
+          });
+      }
+    } else if (deployedRealUat) {
+      console.log(
+        "Deployed REAL UAT: automatic market and news collection held"
+      );
+    } else {
+      const schedulerStatus = startMarketCacheScheduler();
+      console.log(
+        `Market cache scheduler: running=${schedulerStatus.running}, interval=${schedulerStatus.intervalMs}ms`
+      );
+
+      const newsSchedulerStatus = startVerifiedNewsScheduler();
+      console.log(
+        `Verified news scheduler: running=${newsSchedulerStatus.running}, interval=${newsSchedulerStatus.intervalMs || "disabled"}ms`
+      );
+    }
+  };
+
+  if (localRealUat) {
+    server.listen(PORT, "127.0.0.1", onListening);
+  } else {
+    server.listen(PORT, onListening);
+  }
+}
+
+startGatecepServer().catch(error => {
+  console.error("Gatecep startup blocked:", error?.message || "STARTUP_FAILED");
+  process.exitCode = 1;
 });

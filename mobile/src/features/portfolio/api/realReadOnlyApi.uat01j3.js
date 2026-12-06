@@ -1,0 +1,204 @@
+// AUTH-UAT-01J3-P4P-R6W-R22
+//
+// REAL investor read-only API adapter.
+//
+// This module never performs broker uploads,
+// portfolio replacements, Practice mutations,
+// or simulated trade execution.
+//
+// REAL data requires a matching, unexpired,
+// session-bound grant on every request.
+
+import { API_URL } from "../../../config/apiConfig";
+
+import {
+  getStoredAccessToken
+} from "../../auth/storage/authStorage";
+
+import {
+  readRealGrant,
+  clearRealGrant
+} from "../../auth/realGrantSession.uat01j3";
+
+export class RealReadAuthorizationError extends Error {
+  constructor(
+    message = "REAL authorization is required.",
+    code = "REAL_STEP_UP_REQUIRED",
+    status = 403
+  ) {
+    super(message);
+
+    this.name = "RealReadAuthorizationError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function requireRealHeaders() {
+  const accessToken = await getStoredAccessToken();
+
+  if (
+    typeof accessToken !== "string" ||
+    !accessToken
+  ) {
+    clearRealGrant();
+
+    throw new RealReadAuthorizationError(
+      "Sign in before accessing your REAL portfolio.",
+      "AUTH_REQUIRED",
+      401
+    );
+  }
+
+  const realGrant = readRealGrant(accessToken);
+
+  if (!realGrant) {
+    throw new RealReadAuthorizationError(
+      "Reauthenticate to access your REAL portfolio."
+    );
+  }
+
+  return {
+    accessToken,
+    realGrant,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "X-Real-Grant": realGrant,
+      "Cache-Control": "no-store"
+    }
+  };
+}
+
+async function readJson(response) {
+  const text = await response.text();
+
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    return {
+      ok: false,
+      error: "Invalid REAL portfolio response"
+    };
+  }
+}
+
+async function realGet(path) {
+  const identity = await requireRealHeaders();
+
+  // Recheck the grant immediately before dispatch.
+  if (
+    readRealGrant(identity.accessToken) !==
+    identity.realGrant
+  ) {
+    throw new RealReadAuthorizationError();
+  }
+
+  let response;
+
+  try {
+    response = await fetch(
+      `${API_URL}${path}`,
+      {
+        method: "GET",
+        headers: identity.headers,
+        cache: "no-store"
+      }
+    );
+  } catch {
+    throw new Error(
+      "REAL portfolio service is currently unavailable."
+    );
+  }
+
+  const data = await readJson(response);
+
+  if (
+    response.status === 401 ||
+    response.status === 403
+  ) {
+    // A delayed rejection must not revoke a newer
+    // authorization grant or a different login.
+    const currentAccessToken =
+      await getStoredAccessToken();
+
+    if (
+      currentAccessToken === identity.accessToken &&
+      readRealGrant(currentAccessToken) ===
+        identity.realGrant
+    ) {
+      clearRealGrant();
+    }
+
+    throw new RealReadAuthorizationError(
+      data?.error ||
+        "REAL authorization has expired or was denied.",
+      data?.code ||
+        "REAL_STEP_UP_REQUIRED",
+      response.status
+    );
+  }
+
+  if (!response.ok || data?.ok !== true) {
+    throw new Error(
+      data?.error ||
+        "Unable to retrieve REAL portfolio data."
+    );
+  }
+
+  // Do not return financial data if the local
+  // session/grant changed during the request.
+  const currentAccessToken =
+    await getStoredAccessToken();
+
+  if (
+    currentAccessToken !== identity.accessToken ||
+    readRealGrant(currentAccessToken) !==
+      identity.realGrant
+  ) {
+    throw new RealReadAuthorizationError(
+      "REAL session changed during the request."
+    );
+  }
+
+  return data;
+}
+
+export async function getRealPortfolio(options = {}) {
+  const broker = options?.broker ?? "ALL";
+
+  if (
+    typeof broker !== "string" ||
+    !broker.trim() ||
+    broker !== broker.trim()
+  ) {
+    throw new Error("REAL_BROKER_ACCOUNT_INVALID");
+  }
+
+  if (broker === "ALL") {
+    return realGet("/user-portfolio");
+  }
+
+  const brokerIdentity = broker
+    .split("|")[0]
+    .trim()
+    .toUpperCase();
+
+  if (
+    /^(GDB|GATECEP.*|PRACTICE.*|DEMO.*|SIM|SIMULATION.*)$/
+      .test(brokerIdentity)
+  ) {
+    throw new Error("PRACTICE_ACCOUNT_FORBIDDEN");
+  }
+
+  return realGet(
+    "/user-portfolio?broker=" + encodeURIComponent(broker)
+  );
+}
+
+export async function getRealPortfolioAccounts() {
+  return realGet("/user-portfolio/accounts");
+}
+
+export async function getRealCash() {
+  return realGet("/user-cash");
+}

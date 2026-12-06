@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Platform,
@@ -12,6 +12,16 @@ import {
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
+import {
+  getStoredAccessToken,
+  getStoredUser
+} from "../src/features/auth/storage/authStorage";
+import {
+  readProductMode
+} from "../src/features/auth/realProductModeSession.uat01k1";
+import {
+  requireRealAdvisoryContext
+} from "../src/services/trade/brokerActionPlanStore";
 import {
   InvestorTopChromeHeader,
   ResponsiveScreen,
@@ -38,6 +48,48 @@ export default function BasketExecution() {
   const { mode } = useLocalSearchParams();
   const brokerPlanMode = String(mode || "").toUpperCase() === "BROKER_PLAN";
   const [execution, setExecution] = useState(null);
+  const reviewContextRef = useRef(null);
+  const reviewGenerationRef = useRef(0);
+
+  async function requirePracticeReviewContext(expected = null) {
+    const token = await getStoredAccessToken();
+    const user = await getStoredUser();
+    const ownerId = String(user?.id || "").trim().toLowerCase();
+    const currentToken = await getStoredAccessToken();
+
+    if (
+      !token ||
+      currentToken !== token ||
+      !ownerId ||
+      ["guest", "demo"].includes(ownerId) ||
+      !/^[a-z0-9_-]+$/.test(ownerId) ||
+      String(user?.role || "").toUpperCase() !== "USER" ||
+      readProductMode(token) !== "PRACTICE" ||
+      (expected && (
+        expected.token !== token ||
+        expected.ownerId !== ownerId
+      ))
+    ) {
+      throw new Error("PRACTICE_SESSION_REQUIRED");
+    }
+
+    return { token, ownerId };
+  }
+
+  async function requireReviewContext(expected = null) {
+    return brokerPlanMode
+      ? requireRealAdvisoryContext(expected)
+      : requirePracticeReviewContext(expected);
+  }
+
+  function invalidateReview() {
+    reviewGenerationRef.current += 1;
+    reviewContextRef.current = null;
+    setExecution(null);
+    setSavedRecommendation(null);
+    setRecommendationFeedback(null);
+    setRecommendationConfirmation(null);
+  }
   const [showUatDiagnostics, setShowUatDiagnostics] = useState(false);
 
   // PC-032G4B1C7E1B:
@@ -51,16 +103,91 @@ export default function BasketExecution() {
 
   useFocusEffect(
     useCallback(() => {
-      load();
-    }, [])
+      let active = true;
+      let checking = false;
+
+      invalidateReview();
+
+      const generation = reviewGenerationRef.current;
+
+      async function admit() {
+        try {
+          const context = await requireReviewContext();
+
+          if (
+            !active ||
+            reviewGenerationRef.current !== generation
+          ) return;
+
+          reviewContextRef.current = context;
+          await load();
+        } catch {
+          if (
+            active &&
+            reviewGenerationRef.current === generation
+          ) invalidateReview();
+        }
+      }
+
+      admit();
+
+      const timer = setInterval(async () => {
+        const context = reviewContextRef.current;
+
+        if (!active || checking || !context) return;
+
+        checking = true;
+
+        try {
+          await requireReviewContext(context);
+        } catch {
+          if (
+            active &&
+            reviewGenerationRef.current === generation
+          ) invalidateReview();
+        } finally {
+          checking = false;
+        }
+      }, 250);
+
+      return () => {
+        active = false;
+        clearInterval(timer);
+        invalidateReview();
+      };
+    }, [brokerPlanMode])
   );
 
   async function load() {
+    const generation = reviewGenerationRef.current;
+    const expected = reviewContextRef.current;
+
+    if (!expected) return;
+
+    try {
+      await requireReviewContext(expected);
+
+      if (reviewGenerationRef.current !== generation) return;
     if (brokerPlanMode) {
-      const [plan, recommendationHistory] = await Promise.all([
-        loadBrokerActionPlan(),
-        loadRecommendationHistory()
-      ]);
+      const plan = await loadBrokerActionPlan(expected);
+
+      await requireReviewContext(expected);
+
+      if (reviewGenerationRef.current !== generation) return;
+
+      const recommendationHistory =
+        await loadRecommendationHistory();
+
+      await requireReviewContext(expected);
+
+      if (reviewGenerationRef.current !== generation) return;
+
+      if (plan && (
+        plan.executionMode !== "BROKER_HANDOFF_ONLY" ||
+        plan.advisoryOnly !== true
+      )) {
+        throw new Error("ADVISORY_PLAN_INVALID");
+      }
 
       setExecution(plan);
 
@@ -81,6 +208,17 @@ export default function BasketExecution() {
     }
     const saved = await loadBasketExecution();
 
+    await requireReviewContext(expected);
+
+    if (reviewGenerationRef.current !== generation) return;
+
+    if (saved && (
+      String(saved.executionMode || "").toUpperCase() !== "PRACTICE" ||
+      saved.advisoryOnly === true
+    )) {
+      throw new Error("PRACTICE_EXECUTION_REQUIRED");
+    }
+
     /*
      * PC-031B4M7C5D7F5J2C1:
      *
@@ -96,6 +234,11 @@ export default function BasketExecution() {
      * workflow such as Coach G / Trade basket confirmation.
      */
     setExecution(saved);
+    } catch {
+      if (reviewGenerationRef.current === generation) {
+        invalidateReview();
+      }
+    }
   }
 
   function statusViewFor(order) {
@@ -176,9 +319,47 @@ export default function BasketExecution() {
     activeOrders.length === 0 &&
     recoveryOrders.length === 0;
 
+  async function authorizeReviewAction(
+    expected = reviewContextRef.current,
+    generation = reviewGenerationRef.current,
+    realOnly = false
+  ) {
+    if (!expected || (realOnly && !brokerPlanMode)) {
+      return null;
+    }
+
+    try {
+      await requireReviewContext(expected);
+
+      if (
+        reviewGenerationRef.current !== generation ||
+        reviewContextRef.current !== expected
+      ) {
+        return null;
+      }
+
+      return { expected, generation };
+    } catch {
+      if (reviewGenerationRef.current === generation) {
+        invalidateReview();
+      }
+
+      return null;
+    }
+  }
+
   async function clearExecution() {
+    const admission = await authorizeReviewAction();
+
+    if (!admission) return;
     if (brokerPlanMode) {
-      await clearBrokerActionPlan();
+      await clearBrokerActionPlan(admission.expected);
+
+      if (!await authorizeReviewAction(
+        admission.expected,
+        admission.generation,
+        true
+      )) return;
       setExecution(null);
       return;
     }
@@ -192,10 +373,22 @@ export default function BasketExecution() {
     }
 
     await clearBasketExecution();
+
+    if (!await authorizeReviewAction(
+      admission.expected,
+      admission.generation
+    )) return;
     setExecution(null);
   }
 
   async function saveReviewedRecoveryRecommendation(reviewedActions) {
+    const admission = await authorizeReviewAction(
+      reviewContextRef.current,
+      reviewGenerationRef.current,
+      true
+    );
+
+    if (!admission) return;
     try {
       const record = await saveRecommendationRecord({
         type: "GOAL_RECOVERY_REVIEW",
@@ -224,6 +417,12 @@ export default function BasketExecution() {
         "Reviewed recovery recommendation saved. This records the investor decision only. It does not create an OMS order, submit anything to a broker, or change REAL or Practice portfolio values.";
 
       setRecommendationConfirmation(null);
+      if (!await authorizeReviewAction(
+        admission.expected,
+        admission.generation,
+        true
+      )) return;
+
       setSavedRecommendation(record);
 
       if (webOrderReviewInteraction) {
@@ -259,7 +458,14 @@ export default function BasketExecution() {
     }
   }
 
-  function prepareReviewedRecoveryRecommendation() {
+  async function prepareReviewedRecoveryRecommendation() {
+    const admission = await authorizeReviewAction(
+      reviewContextRef.current,
+      reviewGenerationRef.current,
+      true
+    );
+
+    if (!admission) return;
     setRecommendationFeedback(null);
     setRecommendationConfirmation(null);
 
@@ -388,9 +594,25 @@ export default function BasketExecution() {
   }
 
   async function shareBrokerPlan() {
+    const admission = await authorizeReviewAction(
+      reviewContextRef.current,
+      reviewGenerationRef.current,
+      true
+    );
+
+    if (!admission) return;
     const report = buildBrokerActionPlanText(execution);
     try {
-      await Share.share({ title: "Coach G Broker Action Plan", message: report });
+      if (!await authorizeReviewAction(
+        admission.expected,
+        admission.generation,
+        true
+      )) return;
+
+      await Share.share({
+        title: "Coach G Broker Action Plan",
+        message: report
+      });
     } catch (error) {
       Alert.alert("Report unavailable", error.message || "The action plan could not be shared.");
     }
@@ -467,7 +689,7 @@ export default function BasketExecution() {
             : "Track queued Practice orders and simulated fills. Practice records move to portfolio and trade history."}
       </Text>
 
-      <ActiveUserBanner />
+      <ActiveUserBanner mode={brokerPlanMode || isRealExecution ? "REAL" : "PRACTICE"} />
 
       {!brokerPlanMode && !isRealExecution ? (
         <View style={styles.practiceBrokerBanner}>
@@ -476,7 +698,7 @@ export default function BasketExecution() {
           </Text>
 
           <Text style={styles.practiceBrokerText}>
-            GateCEP Broker — Simulation Only
+            GateCEP Demo Broker (GDB) — Simulation Only
           </Text>
 
           <Text style={styles.practiceBrokerNote}>
@@ -718,10 +940,10 @@ export default function BasketExecution() {
                 {recommendationFeedback.title === "Recommendation Saved" ? (
                   <Pressable
                     style={styles.primary}
-                    onPress={() => router.push("/orders-review")}
+                    onPress={() => router.replace("/(tabs)/dashboard")}
                   >
                     <Text style={styles.primaryText}>
-                      Continue to Orders Review
+                      Return to Dashboard
                     </Text>
                   </Pressable>
                 ) : null}
@@ -827,10 +1049,10 @@ export default function BasketExecution() {
           ) : (
             <Pressable
               style={styles.primary}
-              onPress={() => router.push("/(tabs)/trading")}
+              onPress={() => router.push("/orders-review")}
             >
               <Text style={styles.primaryText}>
-                View Execution Progress
+                View Practice Execution Progress
               </Text>
             </Pressable>
           )}

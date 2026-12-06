@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -11,7 +11,19 @@ import {
   View
 } from "react-native";
 import { router, useFocusEffect } from "expo-router";
-import { loadUnifiedPortfolio } from "../../src/portfolio/unifiedPortfolioApi";
+import { getStoredAccessToken } from "../../src/features/auth/storage/authStorage";
+import {
+  readProductMode
+} from "../../src/features/auth/realProductModeSession.uat01k1";
+import {
+  readRealGrant,
+  getRealGrantExpiry
+} from "../../src/features/auth/realGrantSession.uat01j3";
+import {
+  getRealPortfolio,
+  getRealCash
+} from "../../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+import { loadInvestorContext } from "../../src/features/investor/investorContextStore";
 import { buildCoachPortfolioReview } from "../../src/portfolio/coachPortfolioReview";
 import {
   userGetItem
@@ -32,6 +44,9 @@ export default function Coach() {
   const isCompactViewport = viewportWidth < 720;
   const isNarrowViewport = viewportWidth < 480;
   const [portfolio, setPortfolio] = useState([]);
+  const [accessError, setAccessError] = useState(null);
+  const [coachMode, setCoachMode] = useState(null);
+  const loadGeneration = useRef(0);
   const [dashboardContext, setDashboardContext] = useState(null);
   const [transactionsUploaded, setTransactionsUploaded] = useState(false);
   const [transactions, setTransactions] = useState([]);
@@ -51,32 +66,124 @@ export default function Coach() {
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      let active = true;
+      let expiryTimer = null;
+      const generation = ++loadGeneration.current;
+
+      const isCurrent = () =>
+        active && generation === loadGeneration.current;
+
+      const clearFinancialState = () => {
+        setPortfolio([]);
+        setDashboardContext(null);
+        setTransactions([]);
+        setTransactionsUploaded(false);
+        setRecommendationHistory([]);
+      };
+
+      async function load() {
+        clearFinancialState();
+        setAccessError(null);
+
+        try {
+          const accessToken = await getStoredAccessToken();
+          if (!isCurrent()) return;
+
+          const grant = readRealGrant(accessToken);
+          const expiry = getRealGrantExpiry(accessToken);
+          const realMode = readProductMode(accessToken) === "REAL";
+
+          setCoachMode(realMode ? "REAL" : "PRACTICE");
+
+          if (realMode) {
+            if (!Number.isFinite(expiry) || expiry <= Date.now()) {
+              throw new Error("REAL_STEP_UP_REQUIRED");
+            }
+
+            expiryTimer = setTimeout(() => {
+              if (!isCurrent()) return;
+
+              clearFinancialState();
+              setAccessError("REAL_STEP_UP_REQUIRED");
+            }, Math.max(0, expiry - Date.now()));
+
+            const [portfolioData, cashData] = await Promise.all([
+              getRealPortfolio(),
+              getRealCash()
+            ]);
+
+            if (!isCurrent()) return;
+
+            if (!readRealGrant(accessToken)) {
+              throw new Error("REAL_STEP_UP_REQUIRED");
+            }
+
+            const holdings = Array.isArray(portfolioData?.holdings)
+              ? portfolioData.holdings
+              : [];
+
+            const availableCash = Number(
+              cashData?.availableCash ??
+              cashData?.cash ??
+              portfolioData?.availableCash ??
+              0
+            );
+
+            const verifiedTransactions =
+              await loadCanonicalRealTransactionHistory();
+
+            if (!isCurrent() || !readRealGrant(accessToken)) {
+              throw new Error("REAL_STEP_UP_REQUIRED");
+            }
+
+            setPortfolio(holdings);
+            setDashboardContext({ cash: availableCash });
+            setTransactions(verifiedTransactions);
+            setTransactionsUploaded(verifiedTransactions.length > 0);
+            return;
+          }
+
+          const context = await loadInvestorContext();
+          if (!isCurrent()) return;
+
+          const practice = context?.practicePortfolio || {};
+          const holdings = Array.isArray(practice.holdings)
+            ? practice.holdings
+            : [];
+
+          setPortfolio(holdings);
+          setDashboardContext({
+            cash: Number(practice.availableCash || 0)
+          });
+          setTransactions([]);
+          setTransactionsUploaded(false);
+        } catch (error) {
+          if (!isCurrent()) return;
+
+          clearFinancialState();
+
+          setAccessError(
+            error?.code ||
+            error?.message ||
+            "COACH_PORTFOLIO_UNAVAILABLE"
+          );
+        }
+      }
+
+      void load();
+
+      return () => {
+        active = false;
+        loadGeneration.current += 1;
+
+        if (expiryTimer !== null) {
+          clearTimeout(expiryTimer);
+        }
+
+        clearFinancialState();
+      };
     }, [])
   );
-
-  async function load() {
-    const portfolioData = await loadUnifiedPortfolio();
-    const savedPortfolio = portfolioData?.holdings || [];
-    const contextRaw = await userGetItem("coachContext");
-    const txUploadedRaw =
-      await userGetItem("transactionsUploaded");
-
-    const verifiedTransactions = await loadCanonicalRealTransactionHistory();
-
-    const historyRaw =
-      await userGetItem("recommendationHistory");
-
-    setPortfolio(savedPortfolio);
-
-    if (contextRaw) {
-      setDashboardContext(JSON.parse(contextRaw));
-    }
-
-    setTransactionsUploaded(txUploadedRaw === "true" && verifiedTransactions.length > 0);
-    setTransactions(verifiedTransactions);
-    setRecommendationHistory(historyRaw ? JSON.parse(historyRaw) : []);
-  }
 
   const value = useMemo(() => {
     return portfolio.reduce(
@@ -397,7 +504,29 @@ export default function Coach() {
         </InvestorTopChromeHeader>
       </View>
 
-      <CoachGReconciliationCard compact={true} />
+      {accessError ? (
+        <View style={styles.card}>
+          <Text style={styles.section}>
+            {accessError === "REAL_STEP_UP_REQUIRED"
+              ? "REAL authorization required"
+              : "Coach G portfolio unavailable"}
+          </Text>
+          <Text style={styles.body}>
+            {accessError === "REAL_STEP_UP_REQUIRED"
+              ? "Reauthenticate to continue viewing your REAL portfolio."
+              : "Portfolio analysis could not be loaded."}
+          </Text>
+          {coachMode === "REAL" ? (
+            <Pressable
+              onPress={() => router.push("/real-password-reauth")}
+            >
+              <Text style={styles.link}>Log in to REAL</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : (
+        <CoachGReconciliationCard compact={true} />
+      )}
 
       <View style={styles.card}>
         <Text style={styles.section}>Explore Your Portfolio</Text>

@@ -22,6 +22,7 @@ import {
 } from "../src/components/mobile/MobileUI";
 
 import { useAuth } from "../src/features/auth/hooks/useAuth";
+import RealSubscriptionAdminEditor from "../src/features/admin/RealSubscriptionAdminEditor.p9h29f";
 
 import {
   changeAdminUserRole,
@@ -631,6 +632,10 @@ export default function AdminUsersScreen() {
                       </Text>
                     </Pressable>
                   </View>
+                  <RealSubscriptionAdminEditor
+                    accessToken={accessToken}
+                    entry={entry}
+                  />
                 </View>
               ))
             )}

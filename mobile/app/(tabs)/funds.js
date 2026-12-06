@@ -208,7 +208,7 @@ export default function Funds() {
         practiceMounted.current &&
         practiceRequestEpoch.current === requestEpoch &&
         practiceFundingLock.current === requestLock &&
-        admission.state === "ACTIVE" &&
+        admission.state === "READY" &&
         admission.activeOwner === expectedOwner &&
         !admission.transitioning &&
         admission.pendingAuthIntents === 0
@@ -224,7 +224,7 @@ export default function Funds() {
         getPracticeAdmissionRuntimeStatus();
 
       if (
-        admission.state !== "ACTIVE" ||
+        admission.state !== "READY" ||
         admission.activeOwner !== expectedOwner ||
         admission.transitioning ||
         admission.pendingAuthIntents > 0
@@ -246,9 +246,15 @@ export default function Funds() {
       setPracticeRecoveryReady(!result.pending);
       setPracticeFundingFeedback(null);
     } catch (error) {
-      if (!isCurrent()) return;
+      const currentRequest =
+        practiceMounted.current &&
+        practiceRequestEpoch.current === requestEpoch &&
+        practiceFundingLock.current === requestLock;
+
+      if (!currentRequest) return;
 
       setPracticeAvailableCash(0);
+      setPracticeRecoveryReady(false);
 
       showPracticeFundingFeedback({
         title: "Practice Funding Unavailable",
@@ -505,7 +511,7 @@ export default function Funds() {
       practiceMounted.current &&
       practiceRequestEpoch.current === requestEpoch &&
       practiceFundingLock.current === requestLock &&
-      admission.state === "ACTIVE" &&
+      admission.state === "READY" &&
       admission.activeOwner === expectedOwner &&
       !admission.transitioning &&
       admission.pendingAuthIntents === 0
@@ -1074,6 +1080,7 @@ const token =
                   Retry Pending Practice Funding
                 </Text>
               </Pressable>
+
             </View>
           ) : null}
 

@@ -2328,3 +2328,13 @@ export async function loadCoachGWorstPerformanceContributors(
       safeLimit
     );
 }
+
+export {
+  calculateReturnScore,
+  calculateConsistencyScore,
+  calculateBenchmarkScore,
+  calculateAttributionScore,
+  calculateTrendScore,
+  calculateOverallScore,
+  getPerformanceGrade
+};

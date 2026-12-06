@@ -496,6 +496,14 @@ export async function buildPortfolioDiversificationScore() {
   const concentration =
     await buildPortfolioConcentrationAnalysis();
 
+  return calculatePortfolioDiversificationFromInputs(
+    concentration
+  );
+}
+
+export function calculatePortfolioDiversificationFromInputs(
+  concentration
+) {
   if (
     concentration?.status ===
     "NOT_READY"

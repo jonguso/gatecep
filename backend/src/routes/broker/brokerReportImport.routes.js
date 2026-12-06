@@ -23,6 +23,8 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 }
 });
 
+const legacyBrokerEndpointRetired = (req, res) => res.status(410).json({ ok: false, error: "LEGACY_BROKER_ENDPOINT_RETIRED" });
+
 router.post("/extract-pdf", authRequired, upload.single("file"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ ok: false, error: "PDF file required." });
@@ -160,7 +162,7 @@ function buildContext(source = {}) {
   };
 }
 
-router.post("/import", async (req, res) => {
+router.post("/import", legacyBrokerEndpointRetired, async (req, res) => {
   try {
     const reportType = req.body.reportType || "";
     const rows = req.body.rows || [];
@@ -201,7 +203,7 @@ router.post("/import", async (req, res) => {
   }
 });
 
-router.post("/upload", upload.single("file"), async (req, res) => {
+router.post("/upload", legacyBrokerEndpointRetired, upload.single("file"), async (req, res) => {
   try {
     const reportType = req.body.reportType || "holdings";
     const context = buildContext(req.body);
@@ -250,7 +252,7 @@ router.post("/upload", upload.single("file"), async (req, res) => {
   }
 });
 
-router.get("/mirror/:broker/:reportType", (req, res) => {
+router.get("/mirror/:broker/:reportType", legacyBrokerEndpointRetired, (req, res) => {
   const broker = normalizeBroker(req.params.broker);
   const clientNumber = String(req.query.clientNumber || "").trim();
   const cdsNumber = String(req.query.cdsNumber || "").trim();
@@ -277,7 +279,7 @@ router.get("/mirror/:broker/:reportType", (req, res) => {
   });
 });
 
-router.get("/summary/:broker", (req, res) => {
+router.get("/summary/:broker", legacyBrokerEndpointRetired, (req, res) => {
   const broker = normalizeBroker(req.params.broker);
   const clientNumber = String(req.query.clientNumber || "").trim();
   const cdsNumber = String(req.query.cdsNumber || "").trim();
@@ -312,7 +314,7 @@ router.get("/summary/:broker", (req, res) => {
   });
 });
 
-router.get("/exposure/:broker", (req, res) => {
+router.get("/exposure/:broker", legacyBrokerEndpointRetired, (req, res) => {
   const broker = normalizeBroker(req.params.broker);
   const clientNumber = String(req.query.clientNumber || "").trim();
   const cdsNumber = String(req.query.cdsNumber || "").trim();

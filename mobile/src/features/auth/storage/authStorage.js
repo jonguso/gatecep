@@ -1,9 +1,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { clearRealGrant } from "../realGrantSession.uat01j3";
 
 const AUTH_TOKEN_KEY = "gatecep.auth.accessToken";
 const AUTH_USER_KEY = "gatecep.auth.user";
 
 export async function saveAuthSession({ accessToken, user }) {
+  clearRealGrant();
   await AsyncStorage.multiSet([
     [AUTH_TOKEN_KEY, accessToken],
     [AUTH_USER_KEY, JSON.stringify(user)]
@@ -20,6 +22,7 @@ export async function getStoredUser() {
 }
 
 export async function clearAuthSession() {
+  clearRealGrant();
   await AsyncStorage.multiRemove([AUTH_TOKEN_KEY, AUTH_USER_KEY]);
 }
 

@@ -44,7 +44,7 @@ export default function ExistingPortal() {
 
       <Pressable
         style={styles.primary}
-        onPress={() => router.push("/import-portfolio")}
+        onPress={() => router.push("/portfolio-sync-center")}
       >
         <Text style={styles.primaryText}>Continue to Secure Upload</Text>
       </Pressable>
