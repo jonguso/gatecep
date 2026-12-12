@@ -209,6 +209,28 @@ const displayName =
         <Info label="Email Verification" value={verificationLabel(accountIdentity?.emailVerifiedAt, accountStatus)} />
         <Info label="Phone" value={accountIdentity?.phoneNumber || accountFallback(accountStatus)} />
         <Info label="Phone Verification" value={verificationLabel(accountIdentity?.phoneVerifiedAt, accountStatus)} />
+        {accountStatus === "ready" &&
+          accountIdentity?.id === user?.id &&
+          accountIdentity?.role === "USER" &&
+          accountIdentity?.status === "ACTIVE" &&
+          (!accountIdentity.emailVerifiedAt ||
+            !accountIdentity.phoneVerifiedAt) ? (
+          <View>
+            <Text style={styles.subtitle}>
+              You can continue using Practice. Verify both contacts
+              before accessing REAL.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.secondary}
+              onPress={() => router.push("/verify-registration")}
+            >
+              <Text style={styles.secondaryText}>
+                Verify email and phone
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         <Info label="User ID" value={accountIdentity?.id || user?.id || "N/A"} />
         <Info
           label="REAL Subscription"

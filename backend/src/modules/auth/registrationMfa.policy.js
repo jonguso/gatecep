@@ -1,6 +1,6 @@
-// MFA-02B3A: pure registration policy.
-// Not wired into live authentication routes yet.
-// Account status remains ACTIVE/DISABLED.
+// GateCEP RELEASE-05A6A: deferred contact verification.
+// ACTIVE investors may authenticate for PRACTICE.
+// REAL authorization independently requires verified contacts.
 
 export function registrationVerificationState(user) {
   if (!user || typeof user !== "object") {
@@ -43,9 +43,9 @@ export function registrationVerificationState(user) {
     Boolean(user.phoneVerifiedAt);
 
   return {
-    // Both contacts must be verified before ordinary USER login.
-    // Registration-only authentication remains a separate pathway.
-    canLogin: emailVerified && phoneVerified,
+    // Contact verification is deferrable for ordinary USER login.
+    // REAL authorization must independently require both contacts.
+    canLogin: true,
     reason:
       emailVerified && phoneVerified
         ? "VERIFIED"

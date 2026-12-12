@@ -116,12 +116,36 @@ async function registrationMfaPost(path, body, verificationToken) {
   return data;
 }
 
-export function startRegistrationVerification({ username, password }) {
-  return registrationMfaPost("session", { username, password });
+export function startRegistrationVerification({
+  username,
+  password,
+  accessToken
+}) {
+  if (
+    typeof accessToken !== "string" ||
+    !accessToken
+  ) {
+    throw Object.assign(
+      new Error("Sign in before verifying your contacts."),
+      {
+        code: "AUTHENTICATION_REQUIRED",
+        status: 401
+      }
+    );
+  }
+
+  return registrationMfaPost(
+    "session",
+    { username, password },
+    accessToken
+  );
 }
 
-export function requestRegistrationOtp({ verificationToken, channel }) {
-  return registrationMfaPost("otp/request", { channel }, verificationToken);
+export function requestRegistrationOtp({ verificationToken, channel, smsConsent }) {
+  if (channel === "SMS" && smsConsent !== true) {
+    throw Object.assign(new Error("SMS consent is required."), { code: "SMS_CONSENT_REQUIRED", status: 400 });
+  }
+  return registrationMfaPost("otp/request", channel === "SMS" ? { channel, smsConsent: true } : { channel }, verificationToken);
 }
 
 export function verifyRegistrationOtp({ verificationToken, channel, challengeId, code }) {

@@ -1,3 +1,5 @@
+import { authRequired } from "../../middleware/authRequired.js";
+
 const ROUTES = Object.freeze([
   "/registration/session",
   "/registration/otp/request",
@@ -65,13 +67,28 @@ export function installRegistrationMfaRoutes({
     integration.verify
   ];
 
-  for (let i = 0; i < ROUTES.length; i++) {
-    router.post(
-      ROUTES[i],
-      limiters[i],
-      handlers[i]
-    );
-  }
+  // Ordinary authenticated ownership is required only
+  // when establishing a registration verification session.
+  router.post(
+    ROUTES[0],
+    limiters[0],
+    authRequired,
+    handlers[0]
+  );
+
+  // OTP operations retain their restricted credential
+  // and their existing Redis rate-limit middleware.
+  router.post(
+    ROUTES[1],
+    limiters[1],
+    handlers[1]
+  );
+
+  router.post(
+    ROUTES[2],
+    limiters[2],
+    handlers[2]
+  );
 
   return Object.freeze({
     mounted: true,

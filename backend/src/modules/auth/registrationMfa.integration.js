@@ -1,6 +1,7 @@
-// GateCEP MFA-R5 — composable registration OTP endpoints.
+// GateCEP MFA-R5 ï¿½ composable registration OTP endpoints.
 // Mount only after approved schema and email/SMS transports are operational.
 import { randomUUID, createHmac } from 'node:crypto';
+import { authRequired } from '../../middleware/authRequired.js';
 import { createRegistrationVerificationCredential } from './registrationVerificationCredential.js';
 import { createRegistrationMfaGatewayPolicy } from './registrationMfa.gateway.policy.js';
 import { createTransactionalOtpIssuance } from './otpTransactionalIssuance.candidate.js';
@@ -84,17 +85,59 @@ export function createRegistrationMfaIntegration({
       verifier.verify({ userId, purpose, channel, challengeId, code })
   });
   return Object.freeze({
-    // Authenticated with the investor's username/password, NOT a Practice session.
+    // Authenticated account ownership and current password are required.
     async session(req, res) {
       try {
-        const user = await authenticateRegistrationUser(req.body?.username, req.body?.password);
-        if (!user || user.role !== 'USER' || user.status !== 'ACTIVE') return errorResponse(res);
+        const owner = req.user;
+        const session = req.authSession;
+
+        if (
+          !owner?.id ||
+          !owner.username ||
+          owner.role !== 'USER' ||
+          owner.status !== 'ACTIVE' ||
+          !session?.id ||
+          session.userId !== owner.id
+        ) {
+          return res.status(403).json({
+            ok: false,
+            code: 'REGISTRATION_VERIFICATION_UNAUTHORIZED'
+          });
+        }
+
+        const password = req.body?.password;
+
+        if (
+          typeof password !== 'string' ||
+          !password ||
+          password.length > 128 ||
+          req.body?.username !== owner.username
+        ) {
+          return errorResponse(res);
+        }
+
+        const user = await authenticateRegistrationUser(
+          owner.username,
+          password
+        );
+
+        if (
+          !user ||
+          user.id !== owner.id ||
+          user.role !== 'USER' ||
+          user.status !== 'ACTIVE'
+        ) {
+          return errorResponse(res);
+        }
         return res.json({ ok: true, verificationToken: credential.issue({ userId: user.id }),
           expiresInSeconds: 900 });
       } catch { return errorResponse(res); }
     },
     async request(req, res) {
       try {
+        if (req.body?.channel !== 'EMAIL' && req.body?.smsConsent !== true) {
+          return res.status(400).json({ ok: false, code: 'SMS_CONSENT_REQUIRED', error: 'SMS consent is required.' });
+        }
         const result = await bridge.request({ token: getToken(req), channel: req.body?.channel });
         if (!result.ok) return errorResponse(res);
         return res.json(result);
@@ -117,7 +160,7 @@ export function mountRegistrationMfaRoutes(router, integration) {
       !['session','request','verify'].every(k => typeof integration[k] === 'function')) {
     throw new Error('REGISTRATION_MFA_ROUTE_DEPENDENCIES_REQUIRED');
   }
-  router.post('/registration/session', integration.session);
+  router.post('/registration/session', authRequired, integration.session);
   router.post('/registration/otp/request', integration.request);
   router.post('/registration/otp/verify', integration.verify);
 }

@@ -12,6 +12,7 @@ import { router } from "expo-router";
 import { getStoredAccessToken } from
   "../src/features/auth/storage/authStorage";
 import {
+  getCurrentUser,
   verifyRealEntryPassword,
   authorizeRealEntry
 } from "../src/features/auth/api/authApi";
@@ -28,12 +29,15 @@ export default function RealPasswordReauthScreen() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [verificationRequired, setVerificationRequired] =
+    useState(false);
 
   async function submit() {
     if (busy || !password) return;
 
     setBusy(true);
     setError("");
+    setVerificationRequired(false);
     clearRealGrant();
 
     try {
@@ -41,6 +45,31 @@ export default function RealPasswordReauthScreen() {
 
       if (!accessToken) {
         throw new Error("Session expired. Please sign in again.");
+      }
+
+      // Read authoritative contact status for user guidance.
+      // Backend REAL authorization remains mandatory.
+      const identity = await getCurrentUser(accessToken);
+
+      if (
+        !identity?.id ||
+        identity.role !== "USER" ||
+        identity.status !== "ACTIVE" ||
+        (await getStoredAccessToken()) !== accessToken
+      ) {
+        throw new Error(
+          "Session expired. Please sign in again."
+        );
+      }
+
+      if (
+        !identity.emailVerifiedAt ||
+        !identity.phoneVerifiedAt
+      ) {
+        setVerificationRequired(true);
+        throw new Error(
+          "Verify your registered email and phone in My Profile before accessing REAL. You can continue using PRACTICE."
+        );
       }
 
       const result = await verifyRealEntryPassword({
@@ -106,7 +135,9 @@ export default function RealPasswordReauthScreen() {
 
         <Text>
           REAL portfolio access remains locked until
-          subscription authorization and password reauthentication are completed.
+          your registered email and phone are verified,
+          subscription authorization is active,
+          and password reauthentication is completed.
         </Text>
 
         <TextInput
@@ -131,6 +162,32 @@ export default function RealPasswordReauthScreen() {
           <Text accessibilityRole="alert" style={{ color: "#b42318" }}>
             {error}
           </Text>
+        ) : null}
+
+        {verificationRequired ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => {
+              clearRealGrant();
+              selectProductMode("PRACTICE");
+              setPassword("");
+              router.replace("/my-profile");
+            }}
+            style={{
+              padding: 15,
+              borderRadius: 8,
+              backgroundColor: "#183d72"
+            }}
+          >
+            <Text style={{
+              color: "#ffffff",
+              textAlign: "center",
+              fontWeight: "700"
+            }}>
+              Open My Profile to Verify Contacts
+            </Text>
+          </Pressable>
         ) : null}
 
         <Pressable

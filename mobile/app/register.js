@@ -128,10 +128,10 @@ export default function RegisterScreen() {
 
       Alert.alert(
         "Account Created",
-        "Verify your email and phone before signing in to GateCEP Practice."
+        "Your account is ready. Sign in to Practice. You can verify your email and phone later in My Profile before accessing REAL."
       );
 
-      router.replace("/verify-registration");
+      router.replace("/login");
     } catch (error) {
       Alert.alert(
         "Registration Failed",

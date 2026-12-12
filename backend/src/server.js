@@ -23,6 +23,7 @@ import {
   createRealSubscriptionStatusRouter
 } from "./modules/auth/realSubscriptionStatus.p9h29f.candidate.js";
 import { pool } from "./database/db.js";
+import { assertAccountContactSchemaReady } from "./modules/users/accountContactSchema.readiness.js";
 import { findUserById } from "./modules/users/users.repository.js";
 import { createGatecepRegistrationMfa } from "./modules/auth/registrationMfa.composition.js";
 import { createRegistrationMfaProviders } from "./modules/auth/registrationMfa.providers.js";
@@ -401,6 +402,23 @@ async function startGatecepServer() {
   const registrationMfaEnabled =
     process.env.REGISTRATION_MFA_ENABLED === "true";
 
+  const accountContactEditEnabled =
+    process.env.ACCOUNT_CONTACT_EDIT_ENABLED === "true";
+
+  // Do not expose enabled contact-management features
+  // against a database missing canonical phone uniqueness.
+  // This is a catalog inspection, never a migration.
+  if (
+    registrationMfaEnabled ||
+    accountContactEditEnabled
+  ) {
+    await assertAccountContactSchemaReady({ pool });
+
+    console.log(
+      "Account contact schema readiness: PASS"
+    );
+  }
+
   if (registrationMfaEnabled) {
     const redis = await startRedis();
 
@@ -454,10 +472,6 @@ async function startGatecepServer() {
             );
           });
       }
-    } else if (deployedRealUat) {
-      console.log(
-        "Deployed REAL UAT: automatic market and news collection held"
-      );
     } else {
       const schedulerStatus = startMarketCacheScheduler();
       console.log(

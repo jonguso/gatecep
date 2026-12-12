@@ -33,14 +33,7 @@ export default function LoginScreen() {
       await login({ username: username.trim().toLowerCase(), password });
       router.replace("/");
     } catch (error) {
-      if (error?.code === "REGISTRATION_VERIFICATION_REQUIRED") {
-        Alert.alert("Verification required", "Verify both your email and phone before signing in.", [
-          { text: "Later", style: "cancel" },
-          { text: "Verify now", onPress: () => router.push("/verify-registration") }
-        ]);
-      } else {
-        Alert.alert("Login Failed", error?.message || "Unable to login");
-      }
+      Alert.alert("Login Failed", error?.message || "Unable to login");
     } finally {
       setLoading(false);
     }
@@ -64,7 +57,7 @@ export default function LoginScreen() {
           </View>
           <Text style={styles.eyebrow}>GATECEP 5.0</Text>
           <Text style={styles.title}>Welcome back</Text>
-          <Text style={styles.subtitle}>Sign in to Practice. REAL access requires a separate secure verification.</Text>
+          <Text style={styles.subtitle}>Sign in to Practice. Verify your email and phone in My Profile before accessing REAL.</Text>
 
           <View style={styles.formCard}>
             <Text style={styles.label}>Username</Text>
@@ -117,9 +110,6 @@ export default function LoginScreen() {
             </Pressable>
           </View>
 
-          <Pressable style={styles.secondary} onPress={() => router.push("/verify-registration")}>
-            <Text style={styles.secondaryText}>Already registered? Complete email and phone verification</Text>
-          </Pressable>
           <Pressable style={styles.secondary} onPress={() => router.push("/register")}>
             <Text style={styles.secondaryText}>New to GateCEP? <Text style={styles.secondaryStrong}>Create an account</Text></Text>
           </Pressable>
