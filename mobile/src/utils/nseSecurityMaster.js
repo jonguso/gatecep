@@ -59,6 +59,7 @@ export const NSE_SECURITIES = [
   { symbol: "SKL", aliases: ["SKL.O0000"], name: "Shri Krishana Overseas Ltd", sector: "Manufacturing & Allied" },
   { symbol: "SCOM", name: "Safaricom PLC", sector: "Telecom" },
   { symbol: "SMWF", name: "Sanlam MSCI World ETF", sector: "ETF" },
+  { symbol: "WSAB", aliases: ["WSAB.E0000"], name: "WSA Banking Index ETF", sector: "ETF" },
   { symbol: "GLD", aliases: ["NEWGOLD"], name: "Absa NewGold ETF", sector: "ETF" },
   { symbol: "LAPR", name: "Laptrust Imara I-REIT", sector: "REIT" },
   { symbol: "ALP", name: "ALP Industrial REIT", sector: "REIT" },
