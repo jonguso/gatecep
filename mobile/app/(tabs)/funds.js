@@ -1,3 +1,4 @@
+import { retainBrokerUploadDocument, readBrokerUploadDocument } from "../../src/features/broker-sync/brokerUploadDocumentSession";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
@@ -835,6 +836,17 @@ export default function Funds() {
           cashBalance: amount,
           statementEffectiveDate,
           accountIdentity
+        });
+
+        await readBrokerUploadDocument({
+          brokerAccountKey: requestedBrokerAccountKey,
+          reportType: "valuation"
+        });
+
+        await retainBrokerUploadDocument({
+          brokerAccountKey: requestedBrokerAccountKey,
+          reportType: "cash",
+          file: selectedFile
         });
 
         await attachVerifiedBrokerCashEvidence({

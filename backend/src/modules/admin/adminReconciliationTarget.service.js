@@ -231,10 +231,10 @@ export async function lockAdminReconciliationBrokerContext(
     ).trim();
 
   if (!targetId || !linkId) {
-    throw reconciliationError(
-      400,
+    throw serviceError(
       "RECONCILIATION_CONTEXT_INPUT_INVALID",
-      "targetUserId and brokerLinkId are required."
+      "targetUserId and brokerLinkId are required.",
+      400
     );
   }
 
@@ -278,10 +278,10 @@ export async function lockAdminReconciliationBrokerContext(
     targetResult.rows[0];
 
   if (!user) {
-    throw reconciliationError(
-      404,
+    throw serviceError(
       "RECONCILIATION_TARGET_NOT_FOUND",
-      "Reconciliation target was not found."
+      "Reconciliation target was not found.",
+      404
     );
   }
 
@@ -290,10 +290,10 @@ export async function lockAdminReconciliationBrokerContext(
       user.role || ""
     ).toUpperCase() !== "USER"
   ) {
-    throw reconciliationError(
-      409,
+    throw serviceError(
       "RECONCILIATION_TARGET_ROLE_FORBIDDEN",
-      "Reconciliation target must have USER role."
+      "Reconciliation target must have USER role.",
+      409
     );
   }
 
@@ -302,10 +302,10 @@ export async function lockAdminReconciliationBrokerContext(
       user.status || ""
     ).toUpperCase() !== "ACTIVE"
   ) {
-    throw reconciliationError(
-      409,
+    throw serviceError(
       "RECONCILIATION_TARGET_INACTIVE",
-      "Reconciliation target must be active."
+      "Reconciliation target must be active.",
+      409
     );
   }
 
@@ -343,10 +343,10 @@ export async function lockAdminReconciliationBrokerContext(
     brokerResult.rows[0];
 
   if (!broker) {
-    throw reconciliationError(
-      409,
+    throw serviceError(
       "RECONCILIATION_BROKER_NOT_OWNED",
-      "Selected broker account does not belong to the reconciliation target."
+      "Selected broker account does not belong to the reconciliation target.",
+      409
     );
   }
 
@@ -355,10 +355,10 @@ export async function lockAdminReconciliationBrokerContext(
       broker.status || ""
     ).toUpperCase() !== "ACTIVE"
   ) {
-    throw reconciliationError(
-      409,
+    throw serviceError(
       "RECONCILIATION_BROKER_INACTIVE",
-      "Selected broker account must be active."
+      "Selected broker account must be active.",
+      409
     );
   }
 
@@ -376,10 +376,10 @@ export async function lockAdminReconciliationBrokerContext(
     !brokerId ||
     !clientNumber
   ) {
-    throw reconciliationError(
-      409,
+    throw serviceError(
       "RECONCILIATION_BROKER_IDENTITY_INCOMPLETE",
-      "Selected broker account does not have complete persisted identity."
+      "Selected broker account does not have complete persisted identity.",
+      409
     );
   }
 

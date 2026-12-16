@@ -266,13 +266,41 @@ app.use((req, res, next) => {
 
   // Initial UAT permits only the two existing
   // REAL dashboard reads.
-  const allowed =
+  const dashboardReadAllowed =
     req.method === "GET" &&
     (
       req.path === "/user-portfolio" ||
-    req.path === "/user-portfolio/accounts" ||
+      req.path === "/user-portfolio/accounts" ||
       req.path === "/user-cash"
     );
+
+  // Additional exact routes for deployed upload UAT.
+  // Existing authentication and REAL grant checks remain mandatory.
+  const deployedUploadAllowed =
+    deployedRealUatAuthorized() &&
+    (
+      (
+        req.method === "GET" &&
+        (
+          req.path === "/user-brokers" ||
+          req.path === "/transactions/history"
+        )
+      ) ||
+      (
+        req.method === "POST" &&
+        (
+          req.path === "/transactions/history/authority" ||
+          req.path === "/transactions/history"
+        )
+      ) ||
+      (
+        req.method === "PUT" &&
+        req.path === "/user-portfolio/authoritative-snapshot"
+      )
+    );
+
+  const allowed =
+    dashboardReadAllowed || deployedUploadAllowed;
 
   if (!allowed) {
     return res.status(503).json({

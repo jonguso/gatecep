@@ -1,3 +1,17 @@
+import { readRealGrant } from "../../auth/realGrantSession.uat01j3";
+import { readProductMode } from "../../auth/realProductModeSession.uat01k1";
+
+function requireUploadRealGrant(token) {
+  const grant = token ? readRealGrant(token) : null;
+  if (!token || readProductMode(token) !== "REAL" || !grant) {
+    const error = new Error("REAL_STEP_UP_REQUIRED");
+    error.code = "REAL_STEP_UP_REQUIRED";
+    error.status = 403;
+    throw error;
+  }
+  return grant;
+}
+
 import { API_URL } from "../../../config/apiConfig";
 import { getStoredAccessToken } from "../../auth/storage/authStorage";
 import { userGetItem } from "../../../services/auth/userStorage";
@@ -25,7 +39,8 @@ export async function getUserBrokers() {
 
     const response = await fetch(`${API_URL}/user-brokers`, {
       headers: {
-        Authorization: `Bearer ${token}`
+        Authorization: `Bearer ${token}`,
+        "X-Real-Grant": requireUploadRealGrant(token)
       }
     });
 

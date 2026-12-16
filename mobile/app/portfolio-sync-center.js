@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View,
   useWindowDimensions
 } from "react-native";
@@ -57,6 +57,9 @@ export default function PortfolioSyncCenter() {
   const [brokerAccounts, setBrokerAccounts] = useState([]);
   const [selectedBrokerAccountId, setSelectedBrokerAccountId] = useState(null);
   const [confirmVisible, setConfirmVisible] = useState(false);
+  const confirmedSnapshotRef = useRef(null);
+  const replacementInFlightRef = useRef(false);
+  const replacementBlockedRef = useRef(false);
   const [activePanel, setActivePanel] = useState("evidence");
 
   useFocusEffect(useCallback(() => { load(); }, []));
@@ -570,32 +573,110 @@ export default function PortfolioSyncCenter() {
   }
 
   function confirmReplacement() {
-    const next = state.preview?.next;
-    if (!next || state.saving) return;
+    if (
+      replacementBlockedRef.current ||
+      replacementInFlightRef.current ||
+      state.saving ||
+      !state.preview?.next ||
+      !selectedBrokerAccountKey ||
+      !valuationReady ||
+      !cashEvidenceReady
+    ) return;
+
+    confirmedSnapshotRef.current = {
+      brokerAccountKey: selectedBrokerAccountKey,
+      preview: JSON.parse(JSON.stringify(state.preview))
+    };
+
     setConfirmVisible(true);
   }
 
   async function applyReplacement() {
+    if (
+      replacementInFlightRef.current ||
+      replacementBlockedRef.current
+    ) return;
+
+    replacementInFlightRef.current = true;
+
+    let committed = false;
+
     try {
+      const confirmed = confirmedSnapshotRef.current;
+      confirmedSnapshotRef.current = null;
+
       setConfirmVisible(false);
-      setState((current) => ({ ...current, saving: true, error: "" }));
-      if (!selectedBrokerAccountKey) {
+
+      setState(current => ({
+        ...current,
+        saving: true,
+        error: ""
+      }));
+
+      if (
+        !confirmed ||
+        confirmed.brokerAccountKey !== selectedBrokerAccountKey
+      ) {
         throw new Error(
-          "Select a connected broker account before confirming the broker snapshot."
+          "The selected broker account changed. Review the snapshot again."
         );
       }
 
-      await adoptVerifiedBrokerSnapshot({
-        brokerAccountKey: selectedBrokerAccountKey
+      const result = await adoptVerifiedBrokerSnapshot({
+        brokerAccountKey: confirmed.brokerAccountKey,
+        confirmedPreview: confirmed.preview
       });
+
+      committed = result?.committed === true;
+
+      if (!committed) {
+        throw new Error(
+          "The replacement outcome could not be confirmed."
+        );
+      }
+
+      replacementBlockedRef.current = true;
+
+      if (!result.refreshed) {
+        setState(current => ({
+          ...current,
+          saving: false,
+          preview: null,
+          mirror: null,
+          error: result.message
+        }));
+
+        return;
+      }
 
       await userRemoveItem(
         SELECTED_EVIDENCE_ACCOUNT_KEY
       );
 
-      router.replace("/portfolio-hub?brokerSnapshot=ADOPTED");
+      router.replace(
+        "/portfolio-hub?brokerSnapshot=ADOPTED"
+      );
     } catch (error) {
-      setState((current) => ({ ...current, saving: false, error: error?.message || "Unable to adopt broker snapshot." }));
+      const uncertain =
+        error?.code === "BROKER_SNAPSHOT_OUTCOME_UNKNOWN";
+
+      if (committed || uncertain) {
+        replacementBlockedRef.current = true;
+      }
+
+      setState(current => ({
+        ...current,
+        saving: false,
+        ...(committed || uncertain
+          ? { preview: null, mirror: null }
+          : {}),
+        error: committed
+          ? "Broker replacement was committed. Refresh your REAL portfolio before continuing."
+          : error?.message ||
+            "Unable to adopt broker snapshot."
+      }));
+    } finally {
+      replacementInFlightRef.current = false;
     }
   }
 

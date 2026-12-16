@@ -1,3 +1,17 @@
+import { readRealGrant } from "../../auth/realGrantSession.uat01j3";
+import { readProductMode } from "../../auth/realProductModeSession.uat01k1";
+
+function requireUploadRealGrant(token) {
+  const grant = token ? readRealGrant(token) : null;
+  if (!token || readProductMode(token) !== "REAL" || !grant) {
+    const error = new Error("REAL_STEP_UP_REQUIRED");
+    error.code = "REAL_STEP_UP_REQUIRED";
+    error.status = 403;
+    throw error;
+  }
+  return grant;
+}
+
 import { API_URL } from "../../../config/apiConfig.js";
 import {
   getStoredAccessToken
@@ -244,7 +258,8 @@ export async function loadCanonicalBrokerTransactionHistory({
       {
         headers: {
           Authorization:
-            `Bearer ${token}`
+            `Bearer ${token}`,
+        "X-Real-Grant": requireUploadRealGrant(token)
         }
       }
     );
@@ -407,6 +422,7 @@ export async function initializeCanonicalBrokerTransactionHistoryAuthority({
         headers: {
           Authorization:
             `Bearer ${accessToken}`,
+        "X-Real-Grant": requireUploadRealGrant(accessToken),
 
           "Content-Type":
             "application/json"
@@ -557,6 +573,7 @@ export async function appendCanonicalBrokerTransactionHistory({
         headers: {
           Authorization:
             `Bearer ${accessToken}`,
+        "X-Real-Grant": requireUploadRealGrant(accessToken),
 
           "Content-Type":
             "application/json"

@@ -21,6 +21,7 @@ import {
 
 import { applySecurityMaster } from "../src/utils/nseSecurityMaster";
 import { userSetItem } from "../src/services/auth/userStorage";
+import { retainBrokerUploadDocument } from "../src/features/broker-sync/brokerUploadDocumentSession";
 import { buildSyncStatus } from "../src/portfolio/syncStatus";
 import {
   loadVerifiedUserCds,
@@ -140,6 +141,14 @@ export default function ImportPortfolio() {
             rows[0] || {}
           ).join(", ")}`
         );
+      }
+
+      if (reconciliationMode) {
+        await retainBrokerUploadDocument({
+          brokerAccountKey: requestedBrokerAccountKey,
+          reportType: "valuation",
+          file
+        });
       }
 
       await userSetItem("importedPortfolioDraft", JSON.stringify(draftRows));

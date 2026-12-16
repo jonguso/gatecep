@@ -421,27 +421,8 @@ export async function replaceUserPortfolioSnapshotWithQueryable(
     );
   }
 
-  // Always remove pre-identity REAL rows. Earlier builds stored them under
-  // labels such as IMPORT_REVIEW or a broker name, so their continued
-  // presence would double-count an account after identity-keyed adoption.
-  // Rows already owned by another verified BROKER|CLIENT account survive.
-  await queryable.query(
-    `DELETE FROM user_portfolios
-     WHERE user_id = $1
-       AND COALESCE(broker, '') NOT LIKE '%|%'
-       AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
-       AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'`,
-    [userId]
-  );
-
-  await queryable.query(
-    `DELETE FROM user_cash_balances
-     WHERE user_id = $1
-       AND COALESCE(broker, '') NOT LIKE '%|%'
-       AND UPPER(BTRIM(COALESCE(broker, ''))) NOT IN ('GATECEP-DEMO', 'GATECEP_PRACTICE', 'GATECEP PRACTICE', 'GATECEP PRACTICE BROKER', 'GATECEP BROKER', 'PRACTICE', 'PRACTICE BROKER', 'SIM', 'SIMULATION', 'SIMULATION BROKER')
-       AND UPPER(COALESCE(source, '')) NOT LIKE '%PRACTICE%'`,
-    [userId]
-  );
+  // Preserve all non-selected broker records.
+  // Replace only the verified account and its canonical aliases.
 
   const identityKeyRows =
     await queryable.query(

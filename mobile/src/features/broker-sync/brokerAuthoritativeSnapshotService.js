@@ -1,4 +1,10 @@
-import { getCurrentSession } from "../../auth/authStore";
+import { readRealGrant } from "../auth/realGrantSession.uat01j3";
+import { readProductMode } from "../auth/realProductModeSession.uat01k1";
+import {
+  clearBrokerUploadAccountDocuments
+} from "./brokerUploadDocumentSession";
+
+
 import { userGetItem, userSetItem } from "../../services/auth/userStorage";
 import { getStoredAccessToken } from "../auth/storage/authStorage";
 import { loadPortfolio, savePortfolio } from "../../services/portfolio/portfolioStore";
@@ -45,54 +51,173 @@ export async function loadAuthoritativeBrokerSnapshotPreview({
 }
 
 export async function adoptVerifiedBrokerSnapshot({
-  brokerAccountKey
+  brokerAccountKey,
+  confirmedPreview
 } = {}) {
-  const preview = await loadAuthoritativeBrokerSnapshotPreview({
-    brokerAccountKey
-  });
-  if (!preview) throw new Error("Verified valuation and matching cash evidence are required.");
+  const preview = confirmedPreview;
+
+  if (
+    !preview?.mirror ||
+    !preview?.current ||
+    !preview?.next ||
+    !isVerifiedRealBrokerMirror(preview.mirror) ||
+    preview.mirror.cashEvidenceAvailable !== true
+  ) {
+    throw new Error(
+      "Verified valuation and matching cash evidence are required."
+    );
+  }
 
   const { mirror, current, next } = preview;
-  const previousHoldings = await loadPortfolio({ revalue: false });
-  const previousCash = await userGetItem("availableCash");
-  const session = await getCurrentSession();
-  const token = session?.token || session?.accessToken || session?.user?.token || session?.user?.accessToken || await getStoredAccessToken();
-  if (!token) throw new Error("Session expired. Please log in again.");
+
+  const normalizedAccountKey = String(
+    brokerAccountKey || ""
+  ).trim().toUpperCase();
+
+  if (
+    !normalizedAccountKey ||
+    String(mirror.brokerAccountKey || "")
+      .trim().toUpperCase() !== normalizedAccountKey
+  ) {
+    throw new Error(
+      "The confirmed broker account has changed."
+    );
+  }
+
+  const token = await getStoredAccessToken();
+  const grant = token ? readRealGrant(token) : null;
+
+  if (
+    !token ||
+    readProductMode(token) !== "REAL" ||
+    !grant
+  ) {
+    throw new Error(
+      "Reauthenticate to REAL before confirming replacement."
+    );
+  }
+
+  async function requireSameAuthorization() {
+    const currentToken = await getStoredAccessToken();
+
+    if (
+      currentToken !== token ||
+      readProductMode(token) !== "REAL" ||
+      readRealGrant(token) !== grant
+    ) {
+      throw new Error(
+        "REAL authorization changed after replacement."
+      );
+    }
+  }
+
+  const holdings = mirror.holdings.map(holding => ({
+    symbol: String(holding.symbol || "")
+      .trim().toUpperCase(),
+    quantity: Number(holding.quantity),
+    averagePrice: Number(holding.averagePrice)
+  }));
+
+  if (
+    !holdings.length ||
+    holdings.length !== next.holdingsCount ||
+    holdings.some(holding =>
+      !holding.symbol ||
+      !Number.isFinite(holding.quantity) ||
+      holding.quantity <= 0 ||
+      !Number.isFinite(holding.averagePrice) ||
+      holding.averagePrice < 0
+    ) ||
+    !Number.isFinite(next.cash) ||
+    next.cash < 0
+  ) {
+    throw new Error(
+      "The confirmed holdings or cash preview is invalid."
+    );
+  }
+
+  await requireSameAuthorization();
+
+  let replacement;
 
   try {
-    const authoritativeHoldings = mirror.holdings.map((holding) => ({
-      ...holding,
-      broker: mirror.brokerAccountKey,
-      source: "AUTHORITATIVE_BROKER_SNAPSHOT"
-    }));
-    const normalizedAccountKey = String(
-      mirror.brokerAccountKey || ""
-    ).trim().toUpperCase();
-
-    const preservedHoldings = previousHoldings.filter(
-      (holding) =>
-        String(
-          holding?.brokerAccountKey ??
-          holding?.broker ??
-          ""
-        ).trim().toUpperCase() !== normalizedAccountKey
-    );
-
-    await savePortfolio([
-      ...preservedHoldings,
-      ...authoritativeHoldings
-    ]);
-    const replacement = await replaceAuthoritativeBrokerPortfolio({
-      holdings: authoritativeHoldings,
-      cashBalance: next.cash,
-      brokerAccountKey: mirror.brokerAccountKey,
-      tokenOverride: token
+    replacement = await replaceAuthoritativeBrokerPortfolio({
+      brokerAccountKey: normalizedAccountKey,
+      confirmedPreview: {
+        brokerAccountKey: normalizedAccountKey,
+        holdings,
+        cashBalance: next.cash
+      }
     });
-    if (Number(replacement?.count) !== authoritativeHoldings.length) {
-      throw new Error("Backend replacement count does not match the verified broker snapshot.");
+  } catch (error) {
+    if (error?.code === "BROKER_SNAPSHOT_OUTCOME_UNKNOWN") {
+      clearBrokerUploadAccountDocuments(
+        normalizedAccountKey
+      );
     }
 
-    const adoptedAt = new Date().toISOString();
+    throw error;
+  }
+
+  // A successful response establishes server commitment.
+  // Never restore previous holdings after this boundary.
+
+  const adoptedAt = new Date().toISOString();
+
+  try {
+    await requireSameAuthorization();
+
+    clearBrokerUploadAccountDocuments(
+      normalizedAccountKey
+    );
+
+    if (
+      Number(replacement.count) !== holdings.length ||
+      replacement.brokerAccountKey !== normalizedAccountKey ||
+      !Number.isFinite(replacement.cashBalance) ||
+      Math.abs(replacement.cashBalance - next.cash) > 0.000001
+    ) {
+      throw new Error(
+        "The committed replacement response requires verification."
+      );
+    }
+
+    const canonicalPortfolio = await loadUnifiedPortfolio({
+      broker: "ALL"
+    });
+
+    await requireSameAuthorization();
+
+    const combinedAvailableCash =
+      Number(canonicalPortfolio?.availableCash);
+
+    if (
+      canonicalPortfolio?.ok !== true ||
+      !Array.isArray(canonicalPortfolio.holdings) ||
+      !Number.isFinite(combinedAvailableCash)
+    ) {
+      throw new Error(
+        "Canonical portfolio refresh is unavailable."
+      );
+    }
+
+    await savePortfolio(canonicalPortfolio.holdings);
+
+    await requireSameAuthorization();
+
+    await userSetItem(
+      "availableCash",
+      String(combinedAvailableCash)
+    );
+
+    await requireSameAuthorization();
+
+    await removeBrokerAccountEvidence(
+      normalizedAccountKey
+    );
+
+    await requireSameAuthorization();
+
     await userSetItem("LatestAuthoritativeBrokerSnapshot", JSON.stringify({
       adoptedAt,
       brokerId: mirror.brokerId,
@@ -122,40 +247,31 @@ export async function adoptVerifiedBrokerSnapshot({
       extraAtBroker: 0,
       issues: []
     });
-    const canonicalPortfolio = await loadUnifiedPortfolio({
-      broker: "ALL"
-    });
-
-    const combinedAvailableCash =
-      Number(canonicalPortfolio?.availableCash);
-
-    if (!Number.isFinite(combinedAvailableCash)) {
-      throw new Error(
-        "Canonical combined broker cash is unavailable after authoritative replacement."
-      );
-    }
-
-    await userSetItem(
-      "availableCash",
-      String(combinedAvailableCash)
-    );
+    await requireSameAuthorization();
 
     await refreshCanonicalRealPortfolioSnapshot({
       reason: "AUTHORITATIVE_BROKER_SNAPSHOT_ADOPTED"
     });
 
-    await removeBrokerAccountEvidence(
-      normalizedAccountKey
-    );
+    await requireSameAuthorization();
 
     return {
+      committed: true,
+      refreshed: true,
       adoptedAt,
       ...next,
       availableCash: combinedAvailableCash
     };
-  } catch (error) {
-    await savePortfolio(previousHoldings);
-    await userSetItem("availableCash", previousCash ?? "0");
-    throw error;
+  } catch {
+    return {
+      committed: true,
+      refreshed: false,
+      adoptedAt,
+      ...next,
+      message:
+        "Broker replacement was committed. " +
+        "Refresh your REAL portfolio before continuing. " +
+        "Do not submit the replacement again."
+    };
   }
 }
