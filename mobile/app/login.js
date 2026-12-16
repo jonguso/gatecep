@@ -17,13 +17,20 @@ import { router } from "expo-router";
 import { useAuth } from "../src/features/auth/hooks/useAuth";
 
 export default function LoginScreen() {
-  const { login } = useAuth();
+  const {
+    login,
+    loading: authInitializing
+  } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const canSubmit = username.trim().length > 0 && password.length > 0 && !loading;
+  const canSubmit =
+    username.trim().length > 0 &&
+    password.length > 0 &&
+    !loading &&
+    !authInitializing;
 
   async function handleLogin() {
     if (!canSubmit) return;
@@ -106,7 +113,11 @@ export default function LoginScreen() {
               onPress={handleLogin}
               disabled={!canSubmit}
             >
-              <Text style={styles.primaryText}>{loading ? "Signing in…" : "Sign In"}</Text>
+              <Text style={styles.primaryText}>{authInitializing
+    ? "Initializing…"
+    : loading
+      ? "Signing in…"
+      : "Sign In"}</Text>
             </Pressable>
           </View>
 

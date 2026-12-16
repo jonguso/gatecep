@@ -73,7 +73,8 @@ export function createPracticeAuthTransitionCoordinator({
 
   function transitionVerified(
     applyAuthChange,
-    verifySession
+    verifySession,
+    recoverSession = null
   ) {
     if (
       typeof applyAuthChange !== "function" ||
@@ -84,12 +85,27 @@ export function createPracticeAuthTransitionCoordinator({
       );
     }
 
-    return enqueue(() =>
-      transitionVerifiedPracticeSession(
+    if (
+      recoverSession !== null &&
+      typeof recoverSession !== "function"
+    ) {
+      throw new Error("VERIFIER_REQUIRED");
+    }
+
+    return enqueue(async () => {
+      if (
+        getPracticeAdmissionRuntimeStatus().state ===
+        "RECOVERY_REQUIRED" &&
+        recoverSession !== null
+      ) {
+        await recoverPracticeSession(recoverSession);
+      }
+
+      return transitionVerifiedPracticeSession(
         applyAuthChange,
         verifySession
-      )
-    );
+      );
+    });
   }
 
   function recover(verifySession) {

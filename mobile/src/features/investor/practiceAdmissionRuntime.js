@@ -182,6 +182,38 @@ export function createTrustedPracticeAuthBridge({
     return canonicalVerifiedUser(response);
   }
 
+  async function recoverSignedOutSession() {
+    await clearSession();
+    return null;
+  }
+
+  async function recoverStoredSession() {
+    const token = await readStoredToken();
+
+    if (!token) {
+      return recoverSignedOutSession();
+    }
+
+    let verified;
+
+    try {
+      verified = await verifyToken(token);
+    } catch (error) {
+      if (error?.isAuthenticationError === true) {
+        return recoverSignedOutSession();
+      }
+
+      throw error;
+    }
+
+    await commitSession({
+      accessToken: token,
+      user: verified.user
+    });
+
+    return verified.owner;
+  }
+
   async function login(
     credentials,
     expectedIdentity = null
@@ -236,7 +268,8 @@ export function createTrustedPracticeAuthBridge({
       async () => ({
         verified: true,
         userId: verified.owner
-      })
+      }),
+      recoverSignedOutSession
     );
 
     const data = result?.data || result;
@@ -273,7 +306,8 @@ export function createTrustedPracticeAuthBridge({
               verified: true,
               userId: verified.owner
             }
-          : null
+          : null,
+      recoverStoredSession
     );
   }
 
@@ -282,28 +316,15 @@ export function createTrustedPracticeAuthBridge({
       async () => {
         await clearSession();
       },
-      async () => null
+      async () => null,
+      recoverSignedOutSession
     );
   }
 
   async function recover() {
-    return authCoordinator.recover(async () => {
-      const token = await readStoredToken();
-
-      if (!token) {
-        await clearSession();
-        return null;
-      }
-
-      const verified = await verifyToken(token);
-
-      await commitSession({
-        accessToken: token,
-        user: verified.user
-      });
-
-      return verified.owner;
-    });
+    return authCoordinator.recover(
+      recoverStoredSession
+    );
   }
 
   return Object.freeze({
