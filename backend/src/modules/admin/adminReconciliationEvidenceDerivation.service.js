@@ -439,111 +439,110 @@ export function deriveAdminCashBalance({
     return selected.balance;
   }
 
-  const datedRows =
-    rows.map(
-      (row, index) => {
-        const dateText =
-          String(
-            row?.Date || ""
-          ).trim();
-
-        const timestamp =
-          Date.parse(dateText);
-
-        const balance =
-          finiteNumber(
-            row?.Balance
-          );
-
-        if (
-          !dateText ||
-          !Number.isFinite(timestamp) ||
-          balance === null ||
-          balance < 0
-        ) {
-          throw reconciliationError(
-            422,
-            "RECONCILIATION_CASH_ROW_INVALID",
-            `Cash row ${index + 1} is not safe for authoritative replacement.`
-          );
-        }
-
-        const particulars =
-          String(
-            row?.Particulars || ""
-          );
-
-        const hasCreditMarker =
-          /\bCr\b/i.test(
-            particulars
-          );
-
-        const hasDebitMarker =
-          /\bDr\b/i.test(
-            particulars
-          );
-
-        return {
-          index,
-          timestamp,
-          balance,
-          hasCreditMarker,
-          hasDebitMarker
-        };
-      }
-    );
-
   /*
-   * Broker statements can contain multiple transactions
-   * on the same date. Preserve document order as the
-   * tie-breaker and select the latest dated transaction.
+   * Broker statements provide authoritative closing cash.
+   * Historical cash movements are supporting information,
+   * not independently reconciled transactions.
    */
-  const latest =
-    datedRows.reduce(
-      (current, candidate) => {
-        if (!current) {
-          return candidate;
-        }
 
-        if (
-          candidate.timestamp >
-          current.timestamp
-        ) {
-          return candidate;
-        }
+  const isPopulated = value =>
+    value !== undefined &&
+    value !== null &&
+    String(value).trim() !== "";
 
-        if (
-          candidate.timestamp ===
-            current.timestamp &&
-          candidate.index >
-            current.index
-        ) {
-          return candidate;
-        }
+  const substantiveRows = rows.filter(row =>
+    Object.values(row || {}).some(isPopulated)
+  );
 
-        return current;
-      },
-      null
-    );
+  const closingRow =
+    substantiveRows[substantiveRows.length - 1];
 
-  if (!latest) {
+  if (!closingRow) {
     throw reconciliationError(
       422,
       "RECONCILIATION_CASH_BALANCE_UNAVAILABLE",
-      "Cash evidence does not contain a usable closing balance."
+      "Cash evidence does not contain a closing balance."
     );
   }
 
-  if (
-    latest.hasDebitMarker ||
-    !latest.hasCreditMarker
-  ) {
+  const balanceFields = Object.entries(closingRow)
+    .filter(([key, value]) =>
+      String(key)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "") === "balance" &&
+      isPopulated(value)
+    );
+
+  if (!balanceFields.length) {
     throw reconciliationError(
       422,
-      "RECONCILIATION_CASH_BALANCE_DIRECTION_UNSAFE",
-      "The authoritative closing cash balance must be explicitly marked Cr."
+      "RECONCILIATION_CASH_BALANCE_UNAVAILABLE",
+      "The final statement row has no closing balance."
     );
   }
 
-  return latest.balance;
+  const particulars =
+    String(closingRow.Particulars || "");
+
+  const particularsCredit =
+    /\bCr\b/i.test(particulars);
+
+  const particularsDebit =
+    /\bDr\b/i.test(particulars);
+
+  const closingBalances = balanceFields.map(
+    ([, rawValue]) => {
+      const raw = String(rawValue).trim();
+
+      const suffix = raw.match(/\s*(Cr|Dr)$/i);
+
+      const direction = suffix
+        ? suffix[1].toLowerCase()
+        : "";
+
+      const numericText = suffix
+        ? raw.slice(0, suffix.index).trim()
+        : raw;
+
+      const balance = finiteNumber(numericText);
+
+      if (balance === null || balance < 0) {
+        throw reconciliationError(
+          422,
+          "RECONCILIATION_CASH_ROW_INVALID",
+          "The final statement balance is invalid."
+        );
+      }
+
+      const hasCreditMarker =
+        direction === "cr" || particularsCredit;
+
+      const hasDebitMarker =
+        direction === "dr" || particularsDebit;
+
+      if (
+        hasDebitMarker ||
+        (balance !== 0 && !hasCreditMarker)
+      ) {
+        throw reconciliationError(
+          422,
+          "RECONCILIATION_CASH_BALANCE_DIRECTION_UNSAFE",
+          "The closing cash balance has an unsafe or unverified direction."
+        );
+      }
+
+      return balance;
+    }
+  );
+
+  if (new Set(closingBalances).size !== 1) {
+    throw reconciliationError(
+      422,
+      "RECONCILIATION_CASH_BALANCE_AMBIGUOUS",
+      "The final statement row contains conflicting balances."
+    );
+  }
+
+  return closingBalances[0];
 }
