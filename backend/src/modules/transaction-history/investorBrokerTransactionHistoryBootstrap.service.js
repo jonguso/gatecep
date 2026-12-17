@@ -1,3 +1,6 @@
+import {
+  enforceBrokerCanonicalQuantity
+} from "./brokerCanonicalQuantityEnforcement.js";
 import { createHash } from "node:crypto";
 
 import { pool } from "../../database/db.js";
@@ -393,7 +396,10 @@ function normalizeExecution(
       null,
 
     totalTradedQuantity:
-      input.totalTradedQuantity,
+      enforceBrokerCanonicalQuantity(
+        input,
+        brokerLink
+      ),
 
     executionPrice:
       input.executionPrice,

@@ -1,3 +1,5 @@
+import { deriveBrokerExecutionQuantity } from "../transaction-history/brokerExecutionQuantityPolicy.js";
+
 function clean(value) {
   return String(value ?? "").trim();
 }
@@ -351,6 +353,52 @@ reviewAdminTransactionHistoryUpload({
             rawRow,
             index
           );
+
+        /*
+         * Universal broker effective execution quantity.
+         * Preserve original broker row and append-only identity.
+         */
+        if (
+          row.exchangeOrderNo &&
+          row.totalTradedQuantity > 0
+        ) {
+          const policy = deriveBrokerExecutionQuantity({
+            exchangeOrderNo: row.exchangeOrderNo,
+            orderQuantity: readColumn(rawRow, [
+              "Order Quantity"
+            ]),
+            tradedQuantity: readColumn(rawRow, [
+              "Traded Quantity"
+            ]),
+            totalTradedQuantity: readColumn(rawRow, [
+              "Total Traded Quantity"
+            ])
+          });
+
+          if (policy.state !== "READY") {
+            return {
+              ...row,
+              reviewStatus: "NEEDS_REVIEW",
+              reviewReasons: [
+                "INVALID_BROKER_QUANTITY_EVIDENCE"
+              ]
+            };
+          }
+
+          row.reportedTotalTradedQuantity =
+            policy.reportedTotalTradedQuantity;
+          row.orderQuantity = policy.orderQuantity;
+          row.tradedQuantity = policy.tradedQuantity;
+          row.quantityPolicy = policy.quantityPolicy;
+          row.quantityAdjusted = policy.quantityAdjusted;
+          row.quantity = policy.quantity;
+          row.totalTradedQuantity = policy.quantity;
+
+          if (policy.quantityAdjusted && row.price > 0) {
+            row.value = policy.quantity * row.price;
+          }
+        }
+
 
         const identity =
           immutableIdentity(

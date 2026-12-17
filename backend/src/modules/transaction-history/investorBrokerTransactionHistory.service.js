@@ -1,3 +1,6 @@
+import {
+  enforceBrokerCanonicalQuantity
+} from "./brokerCanonicalQuantityEnforcement.js";
 import { pool } from "../../database/db.js";
 
 import {
@@ -267,7 +270,10 @@ function normalizeHistoricalExecution(
       null,
 
     totalTradedQuantity:
-      input.totalTradedQuantity,
+      enforceBrokerCanonicalQuantity(
+        input,
+        brokerLink
+      ),
 
     executionPrice:
       input.executionPrice,
