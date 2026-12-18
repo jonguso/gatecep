@@ -86,12 +86,13 @@ function canonicalRegisteredKey(value) {
 
 export async function loadRegisteredRealBrokerAccount(brokerAccountKey) {
   const key = canonicalRegisteredKey(brokerAccountKey);
-  const [result, profileResult] = await Promise.all([
-    getUserBrokers({ requireCloud: true }),
-    getInvestorProfile()
-  ]);
+  const result = await getUserBrokers({
+    requireCloud: true,
+    includeCdsProfile: true
+  });
   if (result?.source !== "CLOUD" || !Array.isArray(result.brokers) ||
-      !profileResult?.profile) {
+      !result.cdsProfile || typeof result.cdsProfile !== "object" ||
+      Array.isArray(result.cdsProfile)) {
     throw new Error("Authenticated REAL broker identity is unavailable.");
   }
 
@@ -111,7 +112,7 @@ export async function loadRegisteredRealBrokerAccount(brokerAccountKey) {
 
   const link = matching[0];
   const cdsNumber = normalizeCds(link.cdsNumber);
-  const profile = profileResult.profile;
+  const profile = result.cdsProfile;
   const profileCds = normalizeCds(profile.cdsNumber);
   const otherCds = realLinks.map(item => normalizeCds(item.cdsNumber)).filter(Boolean);
   if (!cdsNumber || (profileCds && profileCds !== cdsNumber) ||

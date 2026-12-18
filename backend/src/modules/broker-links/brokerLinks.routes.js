@@ -4,6 +4,7 @@ import { requireRole } from "../../middleware/requireRole.js";
 
 import {
   getBrokerLinks,
+  getBrokerCdsProfile,
   addBrokerLink
 } from "./brokerLinks.service.js";
 
@@ -13,9 +14,15 @@ router.get("/", authRequired, requireRole("USER"), async (req, res) => {
   try {
     const brokers = await getBrokerLinks(req.user.id);
 
+    const includeCdsProfile = req.query?.includeCdsProfile === "1";
+    const cdsProfile = includeCdsProfile
+      ? await getBrokerCdsProfile(req.user.id)
+      : null;
+
     res.json({
       ok: true,
-      brokers
+      brokers,
+      ...(includeCdsProfile ? { cdsProfile } : {})
     });
   } catch (error) {
     res.status(500).json({

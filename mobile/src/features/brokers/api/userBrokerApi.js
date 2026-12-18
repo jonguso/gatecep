@@ -34,12 +34,18 @@ async function loadLocalBrokerFallback() {
 }
 
 export async function getUserBrokers({
-  requireCloud = false
+  requireCloud = false,
+  includeCdsProfile = false
 } = {}) {
+  if (includeCdsProfile && requireCloud !== true) {
+    throw new Error("REAL_CLOUD_BROKER_IDENTITY_REQUIRED");
+  }
   try {
     const token = await getStoredAccessToken();
 
-    const response = await fetch(`${API_URL}/user-brokers`, {
+    const url = `${API_URL}/user-brokers` +
+      (includeCdsProfile ? "?includeCdsProfile=1" : "");
+    const response = await fetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
         "X-Real-Grant": requireUploadRealGrant(token)
@@ -49,7 +55,10 @@ export async function getUserBrokers({
     const data = await response.json();
 
     if (!response.ok || data?.ok === false) {
-      throw new Error(data?.error || "Unable to load brokers");
+      const error = new Error(data?.error || data?.code || "Unable to load brokers");
+      error.status = response.status;
+      error.code = data?.code || "BROKER_LOAD_FAILED";
+      throw error;
     }
 
     const cloudBrokers = Array.isArray(data)
@@ -64,7 +73,8 @@ export async function getUserBrokers({
       return {
         ok: true,
         brokers: cloudBrokers,
-        source: "CLOUD"
+        source: "CLOUD",
+        ...(includeCdsProfile ? { cdsProfile: data?.cdsProfile ?? null } : {})
       };
     }
   } catch (error) {
