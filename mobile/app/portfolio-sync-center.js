@@ -9,7 +9,9 @@ import { userGetItem, userSetItem, userRemoveItem } from "../src/services/auth/u
 import { loadUnifiedPortfolio } from "../src/portfolio/unifiedPortfolioApi";
 import { loadBrokerAccountEvidence } from "../src/features/broker-sync/brokerAccountEvidenceStore";
 import { adoptVerifiedBrokerSnapshot, loadAuthoritativeBrokerSnapshotPreview } from "../src/features/broker-sync/brokerAuthoritativeSnapshotService";
-import { loadBrokerAccounts } from "../src/services/brokers/brokerAccountStore";
+import {
+  resolveCanonicalBrokerId
+} from "../src/services/brokers/brokerAccountStore";
 import { buildBrokerAccountKey } from "../src/features/broker-sync/brokerEvidenceIdentityService";
 import { hasConnectedRealBrokerAccount } from "../src/features/broker-sync/brokerCashEvidencePolicy";
 import { loadBrokerLotHistoryEvidence } from "../src/features/trading/brokerLotHistoryEvidenceService";
@@ -174,147 +176,96 @@ export default function PortfolioSyncCenter() {
     try {
       const [
         portfolio,
-        cashRaw,
-        loadedBrokerAccounts,
+        cloudResult,
         storedSelectedBrokerAccountId
       ] = await Promise.all([
         loadUnifiedPortfolio(),
-        userGetItem("availableCash"),
-        loadBrokerAccounts(),
+        getUserBrokers({ requireCloud: true }),
         userGetItem(SELECTED_EVIDENCE_ACCOUNT_KEY)
       ]);
 
-      const localConnectedAccounts =
-        loadedBrokerAccounts.filter(
-          (account) =>
-            account?.connected === true &&
-            account?.status !== "INACTIVE" &&
-            account?.brokerId !== "GATECEP_PRACTICE"
+      if (
+        cloudResult?.source !== "CLOUD" ||
+        !Array.isArray(cloudResult?.brokers)
+      ) {
+        throw new Error(
+          "Authoritative REAL broker accounts are unavailable."
         );
-
-      let connectedAccounts =
-        localConnectedAccounts;
-
-      /*
-       * POSTPROD-MOBILE-003C2
-       *
-       * A previously established investor may sign in on a
-       * new device before that device has a local brokerAccounts
-       * profile.
-       *
-       * Prefer the normal local profile when it exists.
-       * Otherwise expose authenticated ACTIVE CLOUD broker links
-       * to Sync Center in memory only.
-       *
-       * This does not create/save a broker account and does not
-       * modify canonical server history.
-       */
-      if (connectedAccounts.length === 0) {
-        try {
-          const cloudResult =
-            await getUserBrokers();
-
-          if (
-            cloudResult?.source === "CLOUD" &&
-            Array.isArray(cloudResult?.brokers)
-          ) {
-            connectedAccounts =
-              cloudResult.brokers
-                .filter(
-                  (item) =>
-                    String(
-                      item?.status || ""
-                    )
-                      .trim()
-                      .toUpperCase() === "ACTIVE"
-                )
-                .map((item, index) => {
-                  const rawBroker =
-                    String(
-                      item?.broker ||
-                      item?.brokerName ||
-                      item?.name ||
-                      ""
-                    ).trim();
-
-                  const normalizedBroker =
-                    rawBroker
-                      .trim()
-                      .toUpperCase();
-
-                  const brokerId =
-                    normalizedBroker === "AIB" ||
-                    normalizedBroker === "AIB-AXYS" ||
-                    normalizedBroker === "AIB AXYS"
-                      ? "AIB"
-                      : normalizedBroker === "ABC" ||
-                        normalizedBroker === "ABC CAPITAL"
-                      ? "ABC"
-                      : normalizedBroker.replace(
-                          /[^A-Z0-9]+/g,
-                          "_"
-                        );
-
-                  const clientNumber =
-                    String(
-                      item?.clientNumber ||
-                      item?.accountNumber ||
-                      item?.tradingAccount ||
-                      ""
-                    ).trim();
-
-                  return {
-                    id:
-                      `cloud:${brokerId}:${
-                        clientNumber || index
-                      }`,
-                    brokerId,
-                    brokerName:
-                      rawBroker || brokerId,
-                    broker:
-                      rawBroker || brokerId,
-                    name:
-                      rawBroker || brokerId,
-                    nickname:
-                      rawBroker || brokerId,
-                    clientNumber,
-                    accountNumber:
-                      clientNumber,
-                    cdsNumber:
-                      String(
-                        item?.cdsNumber || ""
-                      ).trim(),
-                    connected: true,
-                    linked: true,
-                    status: "ACTIVE",
-                    defaultBroker:
-                      index === 0,
-                    connectionMode:
-                      "AUTHENTICATED_CLOUD_LINK",
-                    apiMode:
-                      "SERVER_CANONICAL",
-                    serverBrokerLinkId:
-                      String(
-                        item?.id || ""
-                      ).trim() || null,
-                    source: "CLOUD"
-                  };
-                })
-                .filter(
-                  (account) =>
-                    Boolean(
-                      account.brokerId &&
-                      account.clientNumber
-                    )
-                );
-          }
-        } catch (error) {
-          console.log(
-            "Sync Center cloud broker fallback unavailable:",
-            error?.message || error
-          );
-        }
       }
+
+      const simulatedIds = new Set([
+        "GDB",
+        "GBD",
+        "GATECEP_PRACTICE",
+        "GATECEP_DEMO",
+        "GATECEP_DEMO_BROKER",
+        "GATECEP_BROKER",
+        "SIM",
+        "SIMULATION_BROKER"
+      ]);
+
+      const connectedAccounts =
+        cloudResult.brokers
+          .filter(item =>
+            String(item?.status || "")
+              .trim()
+              .toUpperCase() === "ACTIVE"
+          )
+          .map(item => {
+            const rawBroker = String(
+              item?.broker ||
+              item?.brokerName ||
+              item?.name ||
+              ""
+            ).trim();
+
+            const brokerId =
+              resolveCanonicalBrokerId(rawBroker);
+
+            const clientNumber = String(
+              item?.clientNumber ||
+              item?.accountNumber ||
+              item?.tradingAccount ||
+              ""
+            ).trim();
+
+            const serverBrokerLinkId =
+              String(item?.id || "").trim();
+
+            if (
+              !brokerId ||
+              simulatedIds.has(brokerId) ||
+              !clientNumber ||
+              !serverBrokerLinkId
+            ) {
+              return null;
+            }
+
+            return {
+              id: "cloud:" +
+                brokerId + ":" + clientNumber,
+              brokerId,
+              brokerName: rawBroker,
+              broker: rawBroker,
+              name: rawBroker,
+              nickname: rawBroker,
+              clientNumber,
+              accountNumber: clientNumber,
+              cdsNumber: String(
+                item?.cdsNumber || ""
+              ).trim(),
+              connected: true,
+              linked: true,
+              status: "ACTIVE",
+              defaultBroker: false,
+              connectionMode:
+                "AUTHENTICATED_CLOUD_LINK",
+              apiMode: "SERVER_CANONICAL",
+              serverBrokerLinkId,
+              source: "CLOUD"
+            };
+          })
+          .filter(Boolean);
 
       const selectedAccount =
         connectedAccounts.find(
@@ -381,6 +332,24 @@ export default function PortfolioSyncCenter() {
 
       const holdings = portfolio?.holdings || [];
 
+      const rawAuthoritativeCash =
+        portfolio?.availableCash;
+
+      if (
+        !["number", "string"].includes(
+          typeof rawAuthoritativeCash
+        ) ||
+        String(rawAuthoritativeCash).trim() === "" ||
+        !Number.isFinite(Number(rawAuthoritativeCash))
+      ) {
+        throw new Error(
+          "Authoritative REAL cash is unavailable."
+        );
+      }
+
+      const authoritativeCash =
+        Number(rawAuthoritativeCash);
+
       setBrokerAccounts(connectedAccounts);
       setSelectedBrokerAccountId(
         selectedAccount?.id || null
@@ -391,7 +360,7 @@ export default function PortfolioSyncCenter() {
         error: "",
         holdingsCount: holdings.length,
         portfolioValue: holdings.reduce((sum, item) => sum + Number(item.marketValue || item.value || 0), 0),
-        cash: Number(cashRaw || 0),
+        cash: authoritativeCash,
         source: portfolio?.priceSource || portfolio?.source || "",
         mirror,
         preview,

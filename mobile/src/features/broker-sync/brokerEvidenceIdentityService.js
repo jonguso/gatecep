@@ -1,4 +1,7 @@
 import { userGetItem } from "../../services/auth/userStorage";
+import { getInvestorProfile } from "../profile/api/investorProfileApi";
+import { getUserBrokers } from "../brokers/api/userBrokerApi";
+import { resolveCanonicalBrokerId } from "../../services/brokers/brokerAccountStore";
 
 const clean = (value) => String(value ?? "").trim();
 const upper = (value) => clean(value).toUpperCase();
@@ -10,7 +13,7 @@ const CDSC_MEMBER_CODE_TO_BROKER_ID = Object.freeze({
 
 export function resolveEvidenceBrokerId(value = "") {
   const normalized = upper(value);
-  return CDSC_MEMBER_CODE_TO_BROKER_ID[normalized] || normalized || null;
+  return resolveCanonicalBrokerId(CDSC_MEMBER_CODE_TO_BROKER_ID[normalized] || normalized);
 }
 
 function parseStored(value) {
@@ -55,7 +58,113 @@ export function extractOrderHistoryIdentity(rows = []) {
   };
 }
 
-export async function loadVerifiedUserCds() {
+
+const normalizeCds = value => upper(value).replace(/\s+/g, "");
+const simulatedBrokerIds = new Set([
+  "GDB", "GBD", "GATECEPDEMO", "GATECEPDEMOBROKER",
+  "GATECEPPRACTICE", "GATECEPPRACTICEBROKER", "GATECEPBROKER",
+  "PRACTICE", "PRACTICEBROKER", "DEMO", "DEMOBROKER",
+  "SIM", "SIMULATION", "SIMULATIONBROKER"
+]);
+
+function isRealRegisteredBroker(value) {
+  const id = upper(value).replace(/[\s_-]+/g, "");
+  return Boolean(id) && !id.includes("|") && !simulatedBrokerIds.has(id);
+}
+
+function canonicalRegisteredKey(value) {
+  const parts = upper(value).split("|");
+  if (parts.length !== 2 || !parts[1] || !isRealRegisteredBroker(parts[0])) {
+    throw new Error("A registered REAL broker account is required.");
+  }
+  const brokerId = resolveCanonicalBrokerId(parts[0]);
+  if (!brokerId || !isRealRegisteredBroker(brokerId)) {
+    throw new Error("A registered REAL broker account is required.");
+  }
+  return brokerId + "|" + clean(parts[1]);
+}
+
+export async function loadRegisteredRealBrokerAccount(brokerAccountKey) {
+  const key = canonicalRegisteredKey(brokerAccountKey);
+  const [result, profileResult] = await Promise.all([
+    getUserBrokers({ requireCloud: true }),
+    getInvestorProfile()
+  ]);
+  if (result?.source !== "CLOUD" || !Array.isArray(result.brokers) ||
+      !profileResult?.profile) {
+    throw new Error("Authenticated REAL broker identity is unavailable.");
+  }
+
+  const realLinks = result.brokers.filter(link =>
+    isRealRegisteredBroker(link?.broker)
+  );
+  const matching = realLinks.filter(link => {
+    const client = upper(link.clientNumber);
+    if (!client || client.includes("|")) return false;
+    return canonicalRegisteredKey(link.broker + "|" + client) === key;
+  });
+
+  if (matching.length !== 1 || upper(matching[0].status) !== "ACTIVE" ||
+      !clean(matching[0].id)) {
+    throw new Error("The selected REAL broker account is not uniquely registered and active.");
+  }
+
+  const link = matching[0];
+  const cdsNumber = normalizeCds(link.cdsNumber);
+  const profile = profileResult.profile;
+  const profileCds = normalizeCds(profile.cdsNumber);
+  const otherCds = realLinks.map(item => normalizeCds(item.cdsNumber)).filter(Boolean);
+  if (!cdsNumber || (profileCds && profileCds !== cdsNumber) ||
+      otherCds.some(value => value !== cdsNumber)) {
+    throw new Error("Registered broker CDS identity is missing or conflicts with the investor profile.");
+  }
+
+  const brokerId = key.split("|")[0];
+  const clientNumber = clean(link.clientNumber);
+  return {
+    id: "cloud:" + brokerId + ":" + clientNumber,
+    brokerId,
+    broker: clean(link.broker),
+    brokerName: clean(link.broker),
+    name: clean(link.broker),
+    clientNumber,
+    accountNumber: clientNumber,
+    tradingAccount: clientNumber,
+    cdsNumber,
+    connected: true,
+    linked: true,
+    status: "ACTIVE",
+    serverBrokerLinkId: clean(link.id),
+    source: "CLOUD",
+    cdsVerified: profileCds === cdsNumber &&
+      upper(profile.cdsVerificationStatus) === "VERIFIED" &&
+      Boolean(clean(profile.cdsVerifiedAt))
+  };
+}
+
+export async function loadRegisteredRealBrokerCds(brokerAccountKey) {
+  return (await loadRegisteredRealBrokerAccount(brokerAccountKey)).cdsNumber;
+}
+
+export async function loadVerifiedUserCds({
+  requireCloud = false
+} = {}) {
+  if (requireCloud) {
+    const result = await getInvestorProfile();
+    const profile = result?.profile;
+
+    if (
+      !profile ||
+      upper(profile.cdsVerificationStatus) !== "VERIFIED" ||
+      !clean(profile.cdsVerifiedAt) ||
+      !clean(profile.cdsNumber)
+    ) {
+      return null;
+    }
+
+    return clean(profile.cdsNumber);
+  }
+
   const brokerProfiles = parseStored(await userGetItem("brokerProfiles"));
   const brokerAccounts = parseStored(await userGetItem("brokerAccounts"));
   const candidates = [
@@ -82,7 +191,7 @@ export function validateBrokerEvidenceIdentity({
     clientAccount: normalizedClientAccount
   });
   const errors = [];
-  if (!cdsNumber) errors.push("Add and verify the user's CDS number before uploading broker evidence.");
+  if (!cdsNumber) errors.push("Register the broker CDS number before uploading broker evidence.");
   if (!normalizedBrokerId) errors.push("Broker ID is required.");
   if (!normalizedClientAccount) errors.push("Broker client account is required.");
   if (!brokerFileIdentifier && !internalIdentity?.tradingAccount) {

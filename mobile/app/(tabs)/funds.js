@@ -56,7 +56,7 @@ import {
 } from "../../src/features/broker-sync/brokerAccountEvidenceStore";
 import {
   extractStatementIdentity,
-  loadVerifiedUserCds,
+  loadRegisteredRealBrokerCds,
   requireValidBrokerEvidenceIdentity
 } from "../../src/features/broker-sync/brokerEvidenceIdentityService";
 import { loadBrokerAccounts } from "../../src/services/brokers/brokerAccountStore";
@@ -825,11 +825,11 @@ export default function Funds() {
         }
         const accountIdentity = requireValidBrokerEvidenceIdentity({
           fileName: selectedFile.name,
-          userCds: await loadVerifiedUserCds(),
+          userCds: await loadRegisteredRealBrokerCds(requestedBrokerAccountKey),
           brokerId: mirror.brokerId,
           clientAccount: mirror.clientAccount || mirror.tradingAccount,
           internalIdentity: statementIdentity,
-          expectedAccountKey: mirror.brokerAccountKey
+          expectedAccountKey: requestedBrokerAccountKey
         });
 
         const verifiedCashEvidence = requireVerifiedBrokerCashEvidence({

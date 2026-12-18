@@ -1,4 +1,7 @@
 import {
+  assertRealBrokerEligible
+} from "../broker-links/realBrokerEligibility.policy.js";
+import {
   enforceBrokerCanonicalQuantity
 } from "./brokerCanonicalQuantityEnforcement.js";
 import { pool } from "../../database/db.js";
@@ -58,6 +61,8 @@ function requirePositiveGeneration(
 export function canonicalTransactionHistoryBroker(
   value
 ) {
+  assertRealBrokerEligible(value);
+
   const broker =
     requireText(
       value,

@@ -1,3 +1,5 @@
+import { isRealBrokerEligible } from "../broker-links/realBrokerEligibility.policy.js";
+import { assertBrokerCdsConsistency } from "../broker-links/brokerCdsConsistency.policy.js";
 import { assertActiveInvestor } from "./investorAccountAuthorization.policy.js";
 import { pool } from "../../database/db.js";
 
@@ -20,7 +22,7 @@ function cdsError(status, code, message) {
  *
  * Requires an existing investor_profiles row.
  */
-export async function enrollInvestorCdsIdentity({
+async function enrollInvestorCdsIdentityWithQueryable(client, {
   userId,
   cdsNumber,
   evidenceVerified = false
@@ -33,11 +35,7 @@ export async function enrollInvestorCdsIdentity({
     );
   }
 
-  const client = await pool.connect();
-
-  try {
-    await client.query("BEGIN");
-    await assertActiveInvestor(client, userId);
+  await assertActiveInvestor(client, userId);
 
     const existing = await client.query(
       `
@@ -95,17 +93,83 @@ export async function enrollInvestorCdsIdentity({
         userId,
         decision.cdsNumber,
         decision.verificationStatus,
-        decision.preserveVerifiedAt
+        decision.preserveVerifiedAt && (Boolean(current.verifiedAt) || !evidenceVerified)
       ]
     );
 
-    await client.query("COMMIT");
-
+    if (updated.rows.length !== 1) {
+      throw cdsError(409, "INVESTOR_CDS_PERSISTENCE_MISMATCH",
+        "Investor CDS identity could not be persisted.");
+    }
     return updated.rows[0];
+}
+
+export async function enrollInvestorCdsIdentity(input = {}) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await enrollInvestorCdsIdentityWithQueryable(client, input);
+    await client.query("COMMIT");
+    return result;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   } finally {
     client.release();
   }
+}
+
+
+// Called only after both documents have passed trusted server-side acceptance,
+// with the target and broker link already locked by the snapshot transaction.
+export async function verifyInvestorCdsFromBrokerSnapshot(
+  { context, valuationIdentity, cashIdentity } = {}, client
+) {
+  const userId = context?.target?.id;
+  const broker = context?.broker;
+  const normalize = value => String(value ?? "").trim().replace(/\s+/g, "").toUpperCase();
+  const cdsNumber = normalize(broker?.cdsNumber);
+  if (!client || !userId || !isRealBrokerEligible(broker?.broker) ||
+      !cdsNumber || !broker?.id) {
+    throw cdsError(409, "REAL_BROKER_CDS_REQUIRED",
+      "A locked REAL broker identity is required.");
+  }
+
+  // Reject stale or mismatched receipts: each accepted document must
+  // corroborate the CDS of this exact locked broker relationship.
+  function accepted(identity) {
+    if (identity?.identityVerified !== true) return false;
+    const document = identity.checks?.cdsNumber;
+    const filename = identity.checks?.fileCdsNumber;
+    const check = document?.present ? document : filename;
+    return check?.matches === true &&
+      normalize(check.expected) === cdsNumber &&
+      normalize(check.actual) === cdsNumber &&
+      normalize(identity.checks?.clientNumber?.expected) === normalize(broker.clientNumber);
+  }
+  if (!accepted(valuationIdentity) || !accepted(cashIdentity)) {
+    throw cdsError(409, "BROKER_CDS_EVIDENCE_MISMATCH",
+      "Both accepted broker documents must match the registered CDS.");
+  }
+
+  const links = await client.query(
+    'SELECT broker, cds_number AS "cdsNumber" FROM public.user_broker_links WHERE user_id = $1 FOR UPDATE',
+    [userId]
+  );
+  assertBrokerCdsConsistency({
+    requestedCds: cdsNumber,
+    existingBrokerCds: links.rows
+      .filter(row => isRealBrokerEligible(row.broker))
+      .map(row => row.cdsNumber)
+  });
+
+  const saved = await enrollInvestorCdsIdentityWithQueryable(client, {
+    userId, cdsNumber, evidenceVerified: true
+  });
+  if (normalize(saved.cdsNumber) !== cdsNumber ||
+      saved.cdsVerificationStatus !== "VERIFIED" || !saved.cdsVerifiedAt) {
+    throw cdsError(409, "INVESTOR_CDS_PERSISTENCE_MISMATCH",
+      "Accepted broker CDS verification could not be persisted.");
+  }
+  return saved;
 }

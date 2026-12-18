@@ -1,3 +1,7 @@
+import {
+  isRealBrokerEligible,
+  assertRealBrokerEligible
+} from "./realBrokerEligibility.policy.js";
 import { assertActiveInvestor } from "../investor-profile/investorAccountAuthorization.policy.js";
 import { v4 as uuid } from "uuid";
 import { pool } from "../../database/db.js";
@@ -44,7 +48,9 @@ export async function registerInvestorBroker({
     );
   }
 
+  assertRealBrokerEligible(broker);
   const canonicalBroker = normalizeBroker(broker);
+  assertRealBrokerEligible(canonicalBroker);
   const canonicalClient = required(clientNumber, "Client ID");
   const requestedCds = required(cdsNumber, "CDS number");
 
@@ -76,7 +82,7 @@ export async function registerInvestorBroker({
 
     const existing = await client.query(
       `
-      SELECT cds_number AS "cdsNumber"
+      SELECT broker, cds_number AS "cdsNumber"
       FROM public.user_broker_links
       WHERE user_id = $1
       FOR UPDATE
@@ -87,9 +93,9 @@ export async function registerInvestorBroker({
     const decision = assertBrokerCdsConsistency({
       requestedCds,
       investorCds: profile.rows[0].cdsNumber,
-      existingBrokerCds: existing.rows.map(
-        (row) => row.cdsNumber
-      )
+      existingBrokerCds: existing.rows
+        .filter(row => isRealBrokerEligible(row.broker))
+        .map(row => row.cdsNumber)
     });
 
     if (!profile.rows[0].cdsNumber) {

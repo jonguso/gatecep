@@ -22,12 +22,9 @@ import { router, useLocalSearchParams } from "expo-router";
 import ActiveUserBanner from "../src/components/ActiveUserBanner";
 import { userSetItem } from "../src/services/auth/userStorage";
 import {
-  loadBrokerAccounts
-} from "../src/services/brokers/brokerAccountStore";
-import {
-  buildBrokerAccountKey,
   extractOrderHistoryIdentity,
-  loadVerifiedUserCds,
+  loadRegisteredRealBrokerAccount,
+  loadRegisteredRealBrokerCds,
   requireValidBrokerEvidenceIdentity
 } from "../src/features/broker-sync/brokerEvidenceIdentityService";
 import {
@@ -105,26 +102,7 @@ const [evidenceInternalIdentity, setEvidenceInternalIdentity] = useState(null);
           return;
         }
 
-        const accounts = await loadBrokerAccounts();
-
-        const matched = accounts.find((account) => {
-          const accountKey = buildBrokerAccountKey({
-            brokerId: account.brokerId,
-            clientAccount:
-              account.clientNumber ||
-              account.accountNumber,
-            tradingAccount:
-              account.tradingAccount
-          });
-
-        
-  return (
-            String(accountKey || "")
-              .trim()
-              .toUpperCase() ===
-            requestedBrokerAccountKey
-          );
-        });
+        const matched = await loadRegisteredRealBrokerAccount(requestedBrokerAccountKey);
 
         if (!matched) {
           throw new Error(
@@ -547,7 +525,7 @@ const [evidenceInternalIdentity, setEvidenceInternalIdentity] = useState(null);
       return;
     }
 
-    const userCds = await loadVerifiedUserCds();
+    const userCds = await loadRegisteredRealBrokerCds(requestedBrokerAccountKey);
 
     const identityResult =
       requireValidBrokerEvidenceIdentity({

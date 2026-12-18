@@ -6,8 +6,11 @@ import {
   registerInvestorBroker
 } from "./brokerRegistration.transaction.js";
 
+import { isRealBrokerEligible } from "./realBrokerEligibility.policy.js";
+
 export async function getBrokerLinks(userId) {
-  return await getUserBrokerLinks(userId);
+  const links = await getUserBrokerLinks(userId);
+  return links.filter(link => isRealBrokerEligible(link.broker));
 }
 
 export async function addBrokerLink(userId, payload) {

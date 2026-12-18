@@ -1,4 +1,8 @@
 import {
+  isRealBrokerEligible,
+  assertRealBrokerEligible
+} from "../broker-links/realBrokerEligibility.policy.js";
+import {
   findUserById,
   listUsersForAdmin
 } from "../users/users.repository.js";
@@ -121,7 +125,10 @@ export async function getAdminReconciliationBroker({
     );
 
   const brokers =
-    await getUserBrokerLinks(user.id);
+    (await getUserBrokerLinks(user.id))
+      .filter(item =>
+        isRealBrokerEligible(item?.broker)
+      );
 
   const broker =
     brokers.find(
@@ -205,7 +212,10 @@ export async function getAdminTargetBrokerLinks({
     );
 
   const brokers =
-    await getUserBrokerLinks(user.id);
+    (await getUserBrokerLinks(user.id))
+      .filter(item =>
+        isRealBrokerEligible(item?.broker)
+      );
 
   return {
     target: safeTarget(user),
@@ -341,6 +351,10 @@ export async function lockAdminReconciliationBrokerContext(
 
   const broker =
     brokerResult.rows[0];
+
+  if (broker) {
+    assertRealBrokerEligible(broker.broker);
+  }
 
   if (!broker) {
     throw serviceError(

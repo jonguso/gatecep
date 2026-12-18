@@ -33,7 +33,9 @@ async function loadLocalBrokerFallback() {
   }
 }
 
-export async function getUserBrokers() {
+export async function getUserBrokers({
+  requireCloud = false
+} = {}) {
   try {
     const token = await getStoredAccessToken();
 
@@ -58,7 +60,7 @@ export async function getUserBrokers() {
           ? [data.broker]
           : [];
 
-    if (cloudBrokers.length) {
+    if (requireCloud || cloudBrokers.length) {
       return {
         ok: true,
         brokers: cloudBrokers,
@@ -66,6 +68,8 @@ export async function getUserBrokers() {
       };
     }
   } catch (error) {
+    if (requireCloud) throw error;
+
     console.log("Cloud broker load fallback:", error.message);
   }
 

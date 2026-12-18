@@ -1,3 +1,4 @@
+import { verifyInvestorCdsFromBrokerSnapshot } from "../investor-profile/investorCdsIdentity.repository.js";
 import {
   pool
 } from "../../database/db.js";
@@ -293,6 +294,12 @@ export async function commitAdminBrokerReconciliation(
         },
         client
       );
+
+    await verifyInvestorCdsFromBrokerSnapshot({
+      context,
+      valuationIdentity: valuationReceipt.identityVerification,
+      cashIdentity: cashReceipt.identityVerification
+    }, client);
 
     await client.query(
       "COMMIT"

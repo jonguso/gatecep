@@ -24,10 +24,9 @@ import { userSetItem } from "../src/services/auth/userStorage";
 import { retainBrokerUploadDocument } from "../src/features/broker-sync/brokerUploadDocumentSession";
 import { buildSyncStatus } from "../src/portfolio/syncStatus";
 import {
-  loadVerifiedUserCds,
+  loadRegisteredRealBrokerCds,
   requireValidBrokerEvidenceIdentity
 } from "../src/features/broker-sync/brokerEvidenceIdentityService";
-import { loadBrokerAccounts, saveCdsProfile } from "../src/services/brokers/brokerAccountStore";
 import { extractBrokerPdf } from "../src/services/brokers/brokerPdfExtractionApi";
 
 export default function ImportPortfolio() {
@@ -37,19 +36,33 @@ export default function ImportPortfolio() {
   const requestedBrokerAccountKey =
     String(params?.brokerAccountKey || "").trim().toUpperCase() || null;
   const [status, setStatus] = useState("");
-  const [brokerId, setBrokerId] = useState("AIB");
-  const [tradingAccount, setTradingAccount] = useState("");
+  const [brokerId, setBrokerId] = useState(
+    requestedBrokerAccountKey?.split("|")[0] || "AIB"
+  );
+  const [tradingAccount, setTradingAccount] = useState(
+    requestedBrokerAccountKey?.split("|")[1] || ""
+  );
   const [cdsNumber, setCdsNumber] = useState("");
   const [storedCdsNumber, setStoredCdsNumber] = useState(null);
 
   useEffect(() => {
-    loadVerifiedUserCds().then((value) => {
-      if (value) {
-        setCdsNumber(value);
-        setStoredCdsNumber(value);
-      }
-    }).catch(() => {});
-  }, []);
+    let active = true;
+    setCdsNumber("");
+    setStoredCdsNumber(null);
+    if (reconciliationMode && requestedBrokerAccountKey) {
+      loadRegisteredRealBrokerCds(requestedBrokerAccountKey)
+        .then(value => {
+          if (active) {
+            setCdsNumber(value);
+            setStoredCdsNumber(value);
+          }
+        })
+        .catch(error => {
+          if (active) setStatus(error.message);
+        });
+    }
+    return () => { active = false; };
+  }, [reconciliationMode, requestedBrokerAccountKey]);
 
   async function pickFile() {
     try {
@@ -96,25 +109,22 @@ export default function ImportPortfolio() {
       let accountIdentity = null;
       if (reconciliationMode) {
         const enteredCds = String(cdsNumber || "").trim();
-        const savedCds = storedCdsNumber || await loadVerifiedUserCds();
-        if (savedCds && enteredCds && savedCds !== enteredCds) {
-          throw new Error("The entered CDS does not match this GateCEP user's verified CDS.");
+        const savedCds = await loadRegisteredRealBrokerCds(
+          requestedBrokerAccountKey
+        );
+        if (enteredCds && savedCds !== enteredCds) {
+          throw new Error("The entered CDS does not match the registered broker CDS.");
         }
         accountIdentity = requireValidBrokerEvidenceIdentity({
           fileName: file.name,
-          userCds: savedCds || enteredCds,
+          userCds: savedCds,
           brokerId,
           clientAccount: tradingAccount,
           internalIdentity: parsed.internalIdentity,
           expectedAccountKey: requestedBrokerAccountKey
         });
-        if (!savedCds) {
-          await saveCdsProfile({
-            cdsNumber: accountIdentity.cdsNumber,
-            source: "VERIFIED_BROKER_FILENAME"
-          });
-          setStoredCdsNumber(accountIdentity.cdsNumber);
-        }
+        setCdsNumber(savedCds);
+        setStoredCdsNumber(savedCds);
       }
 
       await userSetItem(
@@ -514,7 +524,7 @@ export default function ImportPortfolio() {
           />
           <Text style={styles.identityNote}>
             {storedCdsNumber
-              ? "Verified user CDS — locked for this investor."
+              ? "Registered broker CDS — locked for this investor."
               : "First upload: this must match the number at the end of the selected filename."}
           </Text>
           <Text style={styles.label}>Broker ID</Text>
