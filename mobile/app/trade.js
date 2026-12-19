@@ -13,8 +13,8 @@ import {
 } from "react-native";
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { getStoredAccessToken } from "../src/features/auth/storage/authStorage";
-import { readProductMode } from "../src/features/auth/realProductModeSession.uat01k1";
-import { readRealGrant, getRealGrantExpiry } from "../src/features/auth/realGrantSession.uat01j3";
+import { readProductMode, selectProductMode } from "../src/features/auth/realProductModeSession.uat01k1";
+import { readRealGrant, getRealGrantExpiry, clearRealGrant } from "../src/features/auth/realGrantSession.uat01j3";
 import { getRealPortfolio } from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
 import { loadCanonicalNseQuotes, overlayCanonicalNseQuotes } from "../src/services/markets/canonicalNseQuoteService";
 import useMarketData from "../src/services/markets/useMarketData";
@@ -74,9 +74,10 @@ export default function Trade() {
   const {mode}=useLocalSearchParams();
   const [context,setContext]=useState(null);
   const [error,setError]=useState("");
+  const [accessIssue,setAccessIssue]=useState(null);
   useFocusEffect(React.useCallback(()=>{
     let active=true, busy=false, identity=null, expiryTimer=null;
-    setContext(null); setError("");
+    setContext(null); setError(""); setAccessIssue(null);
     const refresh=async()=>{
       if(!active || busy) return; busy=true;
       try {
@@ -85,10 +86,12 @@ export default function Trade() {
         const product=readProductMode(token);
         const grant=product==="REAL"?readRealGrant(token):null;
         if(!token || (product==="REAL" && !grant) || (product!=="REAL" && String(mode||"").toUpperCase()==="AVERAGE_COST")) {
-          identity=null;setContext(null);setError("Sign in or select REAL and reauthenticate before opening this scenario.");return;
+          identity=null;setContext(null);
+          setAccessIssue(!token ? "SIGN_IN" : product==="REAL" ? "REAL_EXPIRED" : "REAL_REQUIRED");
+          setError("Sign in or select REAL and reauthenticate before opening this scenario.");return;
         }
         if(validSession(identity,token)) return;
-        identity=null;setContext(null);setError("");
+        identity=null;setContext(null);setError("");setAccessIssue(null);
         const next={token,product,grant};
         if(product==="REAL") {
           const portfolio=await getRealPortfolio({broker:"ALL"});
@@ -104,13 +107,54 @@ export default function Trade() {
         if(!active || !validSession(next,current)) return;
         identity=next;setContext(next);
         clearTimeout(expiryTimer);
-        if(product==="REAL") expiryTimer=setTimeout(()=>{identity=null;if(active){setContext(null);setError("REAL access expired. Reauthenticate to continue.");}},Math.max(0,getRealGrantExpiry(token)-Date.now()));
+        if(product==="REAL") expiryTimer=setTimeout(()=>{identity=null;if(active){setContext(null);setAccessIssue("REAL_EXPIRED");setError("REAL access expired. Reauthenticate to continue.");}},Math.max(0,getRealGrantExpiry(token)-Date.now()));
       }catch(e){if(active){identity=null;setContext(null);setError(e?.message||"Portfolio unavailable.");}}finally{busy=false;}
     };
     void refresh();const timer=setInterval(refresh,500);
     return()=>{active=false;clearInterval(timer);clearTimeout(expiryTimer);setContext(null);};
   },[mode]));
-  if(!context || !validSession(context,context.token)) return <View style={{padding:24}}><InvestorTopChromeHeader><Text>Trading</Text></InvestorTopChromeHeader><Text style={{color:"#94a3b8"}}>{error||"Loading authorized trading context…"}</Text></View>;
+  if(!context || !validSession(context,context.token)) {
+    if (accessIssue) {
+      const signIn = accessIssue === "SIGN_IN";
+      const returnToPractice = () => {
+        clearRealGrant();
+        selectProductMode("PRACTICE");
+        router.replace("/(tabs)/dashboard");
+      };
+      return (
+        <View style={{ flex: 1, backgroundColor: "#020617" }}>
+          <InvestorTopChromeHeader><Text>Trading</Text></InvestorTopChromeHeader>
+          <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, justifyContent: "center", alignItems: "center" }}>
+            <View style={{ width: "100%", maxWidth: 480, borderRadius: 20, borderWidth: 1, borderColor: "#334155", backgroundColor: "#131828", padding: 24, gap: 14 }}>
+              <Text accessibilityRole="header" style={{ color: "#f8fafc", fontSize: 24, fontWeight: "800" }}>
+                {signIn ? "Sign In Required" : accessIssue === "REAL_EXPIRED" ? "REAL Access Expired" : "Secure REAL Access Required"}
+              </Text>
+              <Text style={{ color: "#cbd5e1", fontSize: 15, lineHeight: 22 }}>
+                {signIn ? "Sign in to your GateCEP account before opening this scenario." : "Verify your password to continue accessing your REAL portfolio."}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (signIn) router.replace("/");
+                  else router.replace("/real-password-reauth");
+                }}
+                style={{ minHeight: 48, padding: 14, borderRadius: 12, backgroundColor: "#9333ea", justifyContent: "center" }}
+              >
+                <Text style={{ color: "#ffffff", fontWeight: "800", textAlign: "center" }}>
+                  {signIn ? "Sign In" : "Reauthenticate"}
+                </Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={returnToPractice} style={{ minHeight: 44, padding: 12, borderRadius: 12, backgroundColor: "#222b3b", justifyContent: "center" }}>
+                <Text style={{ color: "#67e8f9", fontWeight: "700", textAlign: "center" }}>Return to Practice</Text>
+              </Pressable>
+              <Text style={{ color: "#94a3b8", fontSize: 12 }}>Your saved portfolio and transaction records remain unchanged.</Text>
+            </View>
+          </ScrollView>
+        </View>
+      );
+    }
+    return <View style={{padding:24}}><InvestorTopChromeHeader><Text>Trading</Text></InvestorTopChromeHeader><Text style={{color:"#94a3b8"}}>{error||"Loading authorized trading context…"}</Text></View>;
+  }
   return <TradeTicket key={context.product} context={context}/>;
 }
 function TradeTicket({context}) {
