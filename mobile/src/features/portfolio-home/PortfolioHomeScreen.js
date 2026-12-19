@@ -17,7 +17,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "../auth/hooks/useAuth";
 import {
   readProductMode,
-  selectProductMode
+  selectProductMode,
+  subscribePracticeSelection
 } from "../auth/realProductModeSession.uat01k1";
 import { getStoredAccessToken } from "../auth/storage/authStorage";
 import {
@@ -240,10 +241,20 @@ export default function PortfolioHomeScreen() {
       }
     }
 
+    const unsubscribePracticeSelection = subscribePracticeSelection(() => {
+      if (!active || !transitionDashboardToPractice()) return;
+
+      if (refreshTimer !== null) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+    });
+
     void activateDashboard();
 
     return () => {
       active = false;
+      unsubscribePracticeSelection();
       dashboardFocusedRef.current = false;
       authorizedAccountsRef.current = [];
       selectedAccountRef.current = PRACTICE_ACCOUNT;
@@ -271,6 +282,50 @@ export default function PortfolioHomeScreen() {
       setMarketData(null);
     };
   }, []));
+
+  function transitionDashboardToPractice() {
+    if (
+      !dashboardFocusedRef.current ||
+      selectedAccountRef.current?.type === "PRACTICE"
+    ) {
+      return false;
+    }
+
+    // Advance both generations before clearing the visible REAL data.
+    // Outstanding REAL requests and expiry callbacks can no longer commit.
+    const generation = ++dashboardGeneration.current;
+    realRequestGeneration.current += 1;
+
+    if (realExpiryTimer.current !== null) {
+      clearTimeout(realExpiryTimer.current);
+      realExpiryTimer.current = null;
+    }
+
+    selectedAccountRef.current = PRACTICE_ACCOUNT;
+    authorizedAccountsRef.current = [];
+
+    setHoldings([]);
+    setCash(0);
+    setHasVerifiedData(false);
+    setMarketData(null);
+    setNotice(null);
+    setSelectedSector(null);
+    setSectorPage(0);
+    setAccountModalOpen(false);
+    setPriceModalOpen(false);
+    setLoading(true);
+
+    setAccounts([PRACTICE_ACCOUNT]);
+    setSelectedAccount(PRACTICE_ACCOUNT);
+    setDashboardSourceResolved(true);
+    clearRealAccountSelection();
+    clearRealGrant();
+
+    // No refocus or browser reload is required. Use the existing
+    // Practice-only loader and its generation guard.
+    void loadPracticeHome(generation);
+    return true;
+  }
 
   async function resolveInitialDashboardSource() {
     try {
@@ -773,8 +828,16 @@ export default function PortfolioHomeScreen() {
       return;
     }
 
+    if (authorizedAccount.type === "PRACTICE") {
+      clearRealGrant();
+      selectProductMode("PRACTICE");
+      // Idempotent fallback if the focused observer already transitioned.
+      transitionDashboardToPractice();
+      return;
+    }
+
     // Invalidate outstanding REAL requests before changing
-    // the displayed account or product.
+    // the displayed REAL account.
     realRequestGeneration.current += 1;
 
     if (realExpiryTimer.current !== null) {
@@ -791,23 +854,6 @@ export default function PortfolioHomeScreen() {
     setSectorPage(0);
     setPriceModalOpen(false);
     setLoading(true);
-
-    if (authorizedAccount.type === "PRACTICE") {
-      const generation = ++dashboardGeneration.current;
-
-      clearRealAccountSelection();
-      clearRealGrant();
-      selectProductMode("PRACTICE");
-
-      authorizedAccountsRef.current = [];
-      selectedAccountRef.current = PRACTICE_ACCOUNT;
-
-      setAccounts([PRACTICE_ACCOUNT]);
-      setSelectedAccount(PRACTICE_ACCOUNT);
-
-      void loadPracticeHome(generation);
-      return;
-    }
 
     selectedAccountRef.current = authorizedAccount;
     setSelectedAccount(authorizedAccount);
