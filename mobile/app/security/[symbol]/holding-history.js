@@ -20,12 +20,11 @@ import {
 } from "expo-router";
 
 import {
-  aggregateUnifiedHoldingsBySymbol,
-  loadUnifiedPortfolioRuntime
+  aggregateUnifiedHoldingsBySymbol
 } from "../../../src/portfolio/unifiedPortfolioApi";
 
 import {
-  loadBrokerLotHistoryEvidence
+  loadCanonicalFifoContext
 } from "../../../src/features/trading/brokerLotHistoryEvidenceService";
 
 import {
@@ -42,6 +41,8 @@ export default function SecurityHoldingHistory() {
 
   const [holdings, setHoldings] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [authorityAccountKeys, setAuthorityAccountKeys] = useState([]);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useFocusEffect(
@@ -49,19 +50,18 @@ export default function SecurityHoldingHistory() {
       let active = true;
 
       setLoading(true);
+      setError("");
+      setHoldings([]);
+      setTransactions([]);
+      setAuthorityAccountKeys([]);
 
-      Promise.all([
-        loadUnifiedPortfolioRuntime({
-          broker: "ALL"
-        }),
-        loadBrokerLotHistoryEvidence()
-      ])
-        .then(([runtime, evidence]) => {
+      loadCanonicalFifoContext()
+        .then((evidence) => {
           if (!active) return;
 
           setHoldings(
-            Array.isArray(runtime?.holdings)
-              ? runtime.holdings
+            Array.isArray(evidence?.holdings)
+              ? evidence.holdings
               : []
           );
 
@@ -70,12 +70,15 @@ export default function SecurityHoldingHistory() {
               ? evidence.records
               : []
           );
+          setAuthorityAccountKeys(evidence.accountKeys);
         })
-        .catch(() => {
+        .catch((error) => {
           if (!active) return;
 
           setHoldings([]);
           setTransactions([]);
+          setAuthorityAccountKeys([]);
+          setError(error?.message || "Authorized REAL evidence unavailable.");
         })
         .finally(() => {
           if (active) {
@@ -108,11 +111,13 @@ export default function SecurityHoldingHistory() {
     return buildAccountAwareFifoLedger({
       holding,
       transactions,
+      authorityAccountKeys,
       symbol: targetSymbol
     });
   }, [
     holding,
     transactions,
+    authorityAccountKeys,
     targetSymbol
   ]);
 
@@ -175,7 +180,11 @@ export default function SecurityHoldingHistory() {
           reconciled FIFO lots. Read-only.
         </Text>
 
-        {!holding || quantity <= 0 ? (
+        {error ? (
+          <View style={styles.card}>
+            <Text style={styles.warning}>{error}</Text>
+          </View>
+        ) : !holding || quantity <= 0 ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>
               No REAL Position
@@ -199,7 +208,7 @@ export default function SecurityHoldingHistory() {
               />
 
               <Metric
-                label="Average cost"
+                label="Broker weighted average"
                 value={
                   averageCost > 0
                     ? `KES ${money(averageCost)}`

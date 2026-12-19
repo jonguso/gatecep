@@ -152,18 +152,29 @@ function dateKey(value) {
   return Number.isFinite(direct) ? direct : 0;
 }
 
-function fifoRemovedCost(lots = [], quantity = 0) {
+function fifoRemovedCost(lots = [], quantity = 0, currentQuantity = 0) {
+  if (!Array.isArray(lots) || !lots.length ||
+      lots.some(lot => !(Number(lot.quantity) > 0) || !(Number(lot.unitCost) > 0) ||
+        !Number.isFinite(Number(lot.quantity)) || !Number.isFinite(Number(lot.unitCost)))) return null;
+  const totalQuantity = lots.reduce((sum, lot) => sum + Number(lot.quantity), 0);
+  if (Math.abs(totalQuantity - currentQuantity) > 0.000001) return null;
+  const totalCost = lots.reduce((sum, lot) => sum + Number(lot.quantity) * Number(lot.unitCost), 0);
   let remaining = n(quantity);
   let cost = 0;
   const consumedLots = [];
   for (const lot of lots) {
     if (remaining <= 0) break;
-    const used = Math.min(remaining, n(lot.quantity));
-    cost += used * n(lot.unitCost);
-    if (used > 0) consumedLots.push({ ...lot, quantity: used, cost: used * n(lot.unitCost) });
+    const availableQuantity = Number(lot.quantity);
+    const used = Math.min(remaining, availableQuantity);
+    const released = used * Number(lot.unitCost);
+    cost += released;
+    if (used > 0) consumedLots.push({
+      ...lot, quantity: used, availableQuantity,
+      remainingQuantity: availableQuantity - used, cost: released
+    });
     remaining -= used;
   }
-  return remaining <= 0.000001 ? { cost, consumedLots } : null;
+  return remaining <= 0.000001 ? { cost, consumedLots, totalCost } : null;
 }
 
 export function analyzeAverageCostSale({ holding = {}, proposedQuantity = 0, proposedPrice = 0, feePolicy = null, estimatedCharges = null, costBasisMethod = "AVERAGE_COST", acquisitionLots = [], removedLotAveragePrice = null } = {}) {
@@ -182,9 +193,11 @@ export function analyzeAverageCostSale({ holding = {}, proposedQuantity = 0, pro
   const method = String(costBasisMethod || "AVERAGE_COST").toUpperCase();
   let releasedCostBasis = sellQuantity * currentAveragePrice;
   let removedLots = [];
+  let fifoCurrentCostBasis = null;
   if (method === "FIFO") {
-    const fifoResult = fifoRemovedCost(acquisitionLots, sellQuantity);
-    if (fifoResult === null) return { available: false, status: "FIFO_LOT_EVIDENCE_REQUIRED", currentQuantity, currentAveragePrice, message: "Reconciled acquisition-lot history is required to predict the broker's FIFO re-averaging. Upload complete broker transactions or use a specific-lot scenario." };
+    const fifoResult = fifoRemovedCost(acquisitionLots, sellQuantity, currentQuantity);
+    if (fifoResult === null) return { available: false, status: "FIFO_LOT_EVIDENCE_REQUIRED", currentQuantity, currentAveragePrice, message: "Authorized broker execution history must reconcile to current holdings before FIFO can be calculated. Review Transaction Reconciliation; no acquisition lots will be invented." };
+    fifoCurrentCostBasis = fifoResult.totalCost;
     releasedCostBasis = fifoResult.cost;
     removedLots = fifoResult.consumedLots;
   } else if (method === "SPECIFIC_LOT") {
@@ -197,7 +210,10 @@ export function analyzeAverageCostSale({ holding = {}, proposedQuantity = 0, pro
   const netProceedsPerShare = netProceeds / sellQuantity;
   const estimatedRealizedProfitLoss = netProceeds - releasedCostBasis;
   const remainingQuantity = currentQuantity - sellQuantity;
-  const currentCostBasis = n(holding.costValue ?? holding.investedValue ?? holding.costBasis) || currentQuantity * currentAveragePrice;
+  const currentCostBasis = fifoCurrentCostBasis ??
+    (n(holding.costValue ?? holding.investedValue ?? holding.costBasis) || currentQuantity * currentAveragePrice);
+  const comparisonAverage = fifoCurrentCostBasis === null
+    ? currentAveragePrice : fifoCurrentCostBasis / currentQuantity;
   const remainingCostBasis = Math.max(currentCostBasis - releasedCostBasis, 0);
   const remainingAveragePrice = remainingQuantity > 0 ? remainingCostBasis / remainingQuantity : null;
   const soldCostPerShare = releasedCostBasis / sellQuantity;
@@ -211,6 +227,7 @@ export function analyzeAverageCostSale({ holding = {}, proposedQuantity = 0, pro
     currentQuantity,
     currentAveragePrice: round(currentAveragePrice, 2),
     costBasisMethod: method,
+    fifoCurrentAveragePrice: fifoCurrentCostBasis === null ? null : round(comparisonAverage, 2),
     proposedQuantity: sellQuantity,
     proposedPrice: round(price, 2),
     grossProceeds: round(grossProceeds, 2),
@@ -224,7 +241,7 @@ export function analyzeAverageCostSale({ holding = {}, proposedQuantity = 0, pro
     remainingQuantity,
     remainingCostBasis: round(remainingCostBasis, 2),
     remainingAveragePrice: remainingAveragePrice === null ? null : round(remainingAveragePrice, 2),
-    remainingAverageChange: remainingAveragePrice === null ? null : round(remainingAveragePrice - currentAveragePrice, 2),
+    remainingAverageChange: remainingAveragePrice === null ? null : round(remainingAveragePrice - comparisonAverage, 2),
     minimumSalePrice,
     realizesLoss,
     recommendation: realizesLoss
@@ -235,7 +252,7 @@ export function analyzeAverageCostSale({ holding = {}, proposedQuantity = 0, pro
     accountingNote: remainingQuantity > 0
       ? method === "AVERAGE_COST"
         ? `Under proportional average-cost removal, the remaining ${remainingQuantity} shares retain a weighted average of KES ${currentAveragePrice.toFixed(2)}.`
-        : `Under ${method === "FIFO" ? "FIFO" : "the selected-lot scenario"}, removing shares with an average acquisition cost of KES ${soldCostPerShare.toFixed(2)} changes the remaining weighted average to KES ${remainingAveragePrice.toFixed(2)}.`
+        : `Under ${method === "FIFO" ? "FIFO" : "the selected-lot scenario"}, removing shares with an average acquisition cost of KES ${soldCostPerShare.toFixed(2)} leaves an estimated remaining weighted average of KES ${remainingAveragePrice.toFixed(2)}.`
       : "This scenario sells the full holding, so no remaining weighted average applies."
   };
 }

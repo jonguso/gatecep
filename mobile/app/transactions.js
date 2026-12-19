@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View,
   useWindowDimensions
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { loadTransactionLedgerReconciliation } from "../src/features/trading/transactionLedgerReconciliationService";
 
 // PC-030M20AV3D RESPONSIVE CALIBRATION
@@ -11,19 +11,27 @@ export default function Transactions() {
   const params = useLocalSearchParams();
   const requested = String(params.symbol || "").trim().toUpperCase();
   const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
   const [selectedSymbol, setSelectedSymbol] = useState(requested);
   const [showOnlyGaps, setShowOnlyGaps] = useState(false);
 
-  useEffect(() => { load(); }, []);
-
-  async function load() {
-    const next = await loadTransactionLedgerReconciliation();
-    setReport(next);
-    if (!requested && next.securities?.length) {
-      const firstGap = next.securities.find((item) => !item.reconciled);
-      setSelectedSymbol(firstGap?.symbol || next.securities[0].symbol);
-    }
-  }
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    setReport(null);
+    setError("");
+    setSelectedSymbol(requested);
+    loadTransactionLedgerReconciliation().then(next => {
+      if (!active) return;
+      setReport(next);
+      if (!requested && next.securities?.length) {
+        const firstGap = next.securities.find(item => !item.reconciled);
+        setSelectedSymbol(firstGap?.symbol || next.securities[0].symbol);
+      }
+    }).catch(error => {
+      if (active) setError(error?.message || "Authorized canonical transaction history unavailable.");
+    });
+    return () => { active = false; };
+  }, [requested]));
 
   const visibleSecurities = useMemo(() => {
     const rows = report?.securities || [];
@@ -36,7 +44,7 @@ export default function Transactions() {
   );
 
   if (!report) {
-    return <View style={styles.loading}><Text style={styles.body}>Building transaction reconciliation report…</Text></View>;
+    return <View style={styles.loading}><Text style={styles.body}>{error || "Building transaction reconciliation report…"}</Text></View>;
   }
 
   return (
@@ -53,7 +61,7 @@ export default function Transactions() {
       av3dWidth < 720 && { fontSize: 28, lineHeight: 34 },
       av3dWidth < 480 && { fontSize: 25, lineHeight: 31 }
     ]}>Transaction Reconciliation</Text>
-          <Text style={styles.subtitle}>Read-only broker evidence audit with source-aware date normalization and CDSC anchor-window reconciliation. Raw imported dates are preserved; normalized dates are used only for analysis.</Text>
+          <Text style={styles.subtitle}>Read-only comparison of authenticated broker execution history with current broker holdings, independently for each account. Raw execution dates are retained.</Text>
         </View>
         <Pressable style={styles.dashboardButton} onPress={() => router.replace("/(tabs)/dashboard")}>
           <Text style={styles.dashboardButtonText}>Dashboard</Text>
@@ -67,33 +75,12 @@ export default function Transactions() {
         <Metric label="Evidence Rows" value={report.summary.evidenceRowCount} />
       </View>
 
-      <View style={styles.card}>
-        <View style={[styles.sectionHeader, av3dWidth < 520 && { flexDirection: "column", alignItems: "stretch" }]}>
-          <Text style={styles.cardTitle}>Authoritative Position Anchors</Text>
-          <Pressable style={styles.filterButton} onPress={() => router.push("/cdsc-position-register")}>
-            <Text style={styles.filterText}>CDSC Register</Text>
-          </Pressable>
+      {report.unavailableAccountKeys?.length ? (
+        <View style={styles.warningBox}>
+          <Text style={styles.warningTitle}>Canonical history unavailable</Text>
+          <Text style={styles.body}>No browser history was substituted for: {report.unavailableAccountKeys.join(", ")}.</Text>
         </View>
-        {report.threeWay?.latestStatement ? (
-          <>
-            <Text style={styles.small}>Latest settled ownership anchor: {report.threeWay.latestStatement.periodEnd}. Broker valuation is compared independently against this dated CDSC closing position.</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-              <View style={styles.table}>
-                <View style={styles.tableHeader}>
-                  <Cell width={90}>Security</Cell><Cell width={120}>CDSC Closing</Cell><Cell width={120}>Broker Qty</Cell><Cell width={120}>Position Diff</Cell><Cell width={160}>Anchor Qty</Cell><Cell width={170}>Anchor Status</Cell><Cell width={190}>History Status</Cell>
-                </View>
-                {(report.threeWay.securities || []).map((item) => (
-                  <View key={`anchor-${item.symbol}`} style={styles.tableRow}>
-                    <Cell width={90} strong>{item.symbol}</Cell><Cell width={120}>{item.registeredQuantity === null ? "—" : qty(item.registeredQuantity)}</Cell><Cell width={120}>{item.brokerQuantity === null ? "—" : qty(item.brokerQuantity)}</Cell><Cell width={120} bad={item.positionDifference !== null && Math.abs(item.positionDifference) > 0.000001}>{item.positionDifference === null ? "—" : signedQty(item.positionDifference)}</Cell><Cell width={160}>{item.anchorWindowLedgerQuantity === null ? "—" : qty(item.anchorWindowLedgerQuantity)}</Cell><Cell width={170} good={item.anchorWindowReconciled} bad={!item.anchorWindowReconciled}>{item.anchorWindowStatus}</Cell><Cell width={190} good={item.transactionHistoryReconciled} bad={!item.transactionHistoryReconciled}>{item.transactionHistoryStatus}</Cell>
-                  </View>
-                ))}
-              </View>
-            </ScrollView>
-          </>
-        ) : (
-          <Text style={styles.small}>No monthly CDSC position statement has been saved yet. Transaction/FIFO reconciliation continues to work, but settled ownership has no monthly register anchor.</Text>
-        )}
-      </View>
+      ) : null}
 
       <View style={styles.card}>
         <View style={[styles.sectionHeader, av3dWidth < 520 && { flexDirection: "column", alignItems: "stretch" }]}>
@@ -127,50 +114,23 @@ export default function Transactions() {
             <Info label="Status" value={selected.status} good={selected.reconciled} bad={!selected.reconciled} />
           </View>
 
-          {report.threeWay?.latestStatement ? (() => {
-            const anchor = (report.threeWay.securities || []).find((item) => item.symbol === selected.symbol);
-            if (!anchor) return null;
-            return <View style={styles.reconBox}>
-              <Info label="CDSC Statement As Of" value={anchor.statementAsOf || "—"} />
-              <Info label="Registered Closing Quantity" value={anchor.registeredQuantity === null ? "—" : qty(anchor.registeredQuantity)} />
-              <Info label="Position Integrity" value={anchor.positionStatus} good={anchor.positionReconciled} bad={!anchor.positionReconciled} />
-              <Info label="Transaction History Integrity" value={anchor.transactionHistoryStatus} good={anchor.transactionHistoryReconciled} bad={!anchor.transactionHistoryReconciled} />
-              <Info label="Anchor-Window Ledger Quantity" value={anchor.anchorWindowLedgerQuantity === null ? "—" : qty(anchor.anchorWindowLedgerQuantity)} good={anchor.anchorWindowReconciled} bad={!anchor.anchorWindowReconciled} />
-              <Info label="Anchor-Window Difference" value={anchor.anchorWindowDifference === null ? "—" : signedQty(anchor.anchorWindowDifference)} good={anchor.anchorWindowReconciled} bad={!anchor.anchorWindowReconciled} />
-              <Info label="Pre-Statement Evidence Rows" value={String(anchor.preAnchorEvidenceCount || 0)} />
-              <Info label="Settlement-Date Alignment Matches" value={String(anchor.provisionalDateMatchCount || 0)} />
-            </View>;
-          })() : null}
-
-          {report.threeWay?.latestStatement ? (() => {
-            const anchor = (report.threeWay.securities || []).find((item) => item.symbol === selected.symbol);
-            if (!anchor?.dateBuckets?.length) return null;
-            return <>
-              <Text style={[styles.cardTitle, { marginTop: 18 }]}>CDSC ↔ Broker Date Buckets</Text>
-              <Text style={styles.small}>CDSC dates are settlement dates. When broker evidence contains only trade/execution dates, a quantity-equivalent match within the settlement window is labelled as an alignment match; the source date is never overwritten.</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-                <View style={styles.table}>
-                  <View style={styles.tableHeader}>
-                    <Cell width={120}>CDSC Date</Cell><Cell width={120}>Broker Date</Cell><Cell width={75}>Side</Cell><Cell width={100}>CDSC Qty</Cell><Cell width={110}>Broker Qty</Cell><Cell width={210}>Status</Cell><Cell width={90}>Lag Days</Cell>
-                  </View>
-                  {anchor.dateBuckets.map((bucket, index) => (
-                    <View key={`bucket-${index}`} style={styles.tableRow}>
-                      <Cell width={120}>{bucket.date || "—"}</Cell><Cell width={120}>{bucket.transactionDate || bucket.transactionRows?.[0]?.effectiveDate || bucket.date || "—"}</Cell><Cell width={75}>{bucket.side}</Cell><Cell width={100}>{qty(bucket.cdscQuantity)}</Cell><Cell width={110}>{qty(bucket.transactionQuantity)}</Cell><Cell width={210} good={bucket.reconciled} bad={!bucket.reconciled}>{bucket.status}</Cell><Cell width={90}>{bucket.dateGapDays ?? "—"}</Cell>
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            </>;
-          })() : null}
+          {selected.accounts.map(account => (
+            <View key={account.brokerAccountKey} style={styles.reconBox}>
+              <Info label="Broker account" value={account.brokerAccountKey} />
+              <Info label="Broker quantity" value={qty(account.brokerQuantity)} />
+              <Info label="Execution ledger quantity" value={qty(account.ledgerQuantity)} />
+              <Info label="Reconciliation status" value={account.status} good={account.reconciled} bad={!account.reconciled} />
+            </View>
+          ))}
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 16 }}>
             <View style={styles.table}>
               <View style={styles.tableHeader}>
-                <Cell width={120}>Normalized Date</Cell><Cell width={120}>Raw Date</Cell><Cell width={135}>Date Method</Cell><Cell width={75}>Type</Cell><Cell width={80}>Qty</Cell><Cell width={105}>Price</Cell><Cell width={110}>Running Qty</Cell><Cell width={135}>Status</Cell><Cell width={105}>FIFO</Cell><Cell width={120}>REAL Eligible</Cell><Cell width={230}>Reason / Evidence</Cell><Cell width={160}>Broker Ref</Cell>
+                <Cell width={150}>Broker Account</Cell><Cell width={120}>Execution Date</Cell><Cell width={120}>Raw Date</Cell><Cell width={135}>Date Method</Cell><Cell width={75}>Type</Cell><Cell width={80}>Qty</Cell><Cell width={105}>Price</Cell><Cell width={110}>Account Qty</Cell><Cell width={135}>Status</Cell><Cell width={105}>FIFO</Cell><Cell width={120}>Canonical FIFO</Cell><Cell width={230}>Reason / Evidence</Cell><Cell width={160}>Broker Ref</Cell>
               </View>
               {selected.rows.map((row, index) => (
                 <View key={`${row.id}-${index}`} style={[styles.tableRow, (!row.fifoIncluded || !row.canonicalEligible) && styles.excludedRow]}>
-                  <Cell width={120}>{row.effectiveDate || row.date || "—"}</Cell><Cell width={120}>{String(row.rawExecutionDate ?? "—")}</Cell><Cell width={135}>{row.dateNormalizationMethod || "—"}</Cell><Cell width={75} good={row.side === "BUY"} bad={row.side === "SELL"}>{row.side}</Cell><Cell width={80}>{qty(row.quantity)}</Cell><Cell width={105}>KES {money(row.price)}</Cell><Cell width={110}>{row.runningQuantity === null ? "—" : qty(row.runningQuantity)}</Cell><Cell width={135}>{row.status}</Cell><Cell width={105} good={row.fifoIncluded} bad={!row.fifoIncluded}>{row.fifoIncluded ? "INCLUDED" : "EXCLUDED"}</Cell><Cell width={120} good={row.canonicalEligible} bad={!row.canonicalEligible}>{row.canonicalEligible ? "YES" : "NO"}</Cell><Cell width={230}>{row.exclusionReasons.length ? row.exclusionReasons.join(", ") : "Accepted broker execution evidence"}</Cell><Cell width={160}>{row.brokerReference || "—"}</Cell>
+                  <Cell width={150}>{row.brokerAccountKey || "UNSCOPED"}</Cell><Cell width={120}>{row.effectiveDate || row.date || "—"}</Cell><Cell width={120}>{String(row.rawExecutionDate ?? "—")}</Cell><Cell width={135}>{row.dateNormalizationMethod || "—"}</Cell><Cell width={75} good={row.side === "BUY"} bad={row.side === "SELL"}>{row.side}</Cell><Cell width={80}>{qty(row.quantity)}</Cell><Cell width={105}>KES {money(row.price)}</Cell><Cell width={110}>{row.runningQuantity === null ? "—" : qty(row.runningQuantity)}</Cell><Cell width={135}>{row.status}</Cell><Cell width={105} good={row.fifoIncluded} bad={!row.fifoIncluded}>{row.fifoIncluded ? "INCLUDED" : "EXCLUDED"}</Cell><Cell width={120} good={row.canonicalEligible} bad={!row.canonicalEligible}>{row.canonicalEligible ? "YES" : "NO"}</Cell><Cell width={230}>{row.exclusionReasons.length ? row.exclusionReasons.join(", ") : "Accepted broker execution evidence"}</Cell><Cell width={160}>{row.brokerReference || "—"}</Cell>
                 </View>
               ))}
             </View>
@@ -179,7 +139,7 @@ export default function Transactions() {
           {!selected.reconciled ? (
             <View style={styles.warningBox}>
               <Text style={styles.warningTitle}>Reconciliation action required</Text>
-              <Text style={styles.body}>Do not force the full-history ledger to match the broker quantity. First review the dated CDSC anchor window, normalized transaction dates, unmatched buckets, excluded rows, duplicates, transfers or corporate actions. Correct only underlying evidence.</Text>
+              <Text style={styles.body}>Review the affected broker account, execution dates, missing trades, duplicates, transfers or corporate actions. Correct only underlying evidence; never invent a quantity adjustment.</Text>
             </View>
           ) : null}
         </View>

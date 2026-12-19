@@ -1,4 +1,3 @@
-import { reconstructFifoAcquisitionLots } from "./weightedAverageBuyGuardService.js";
 import { isCompletedLotExecution, loadBrokerLotHistoryEvidence } from "./brokerLotHistoryEvidenceService.js";
 import { canonicalSecuritySymbol } from "./securityIdentityService.js";
 import { normalizeEvidenceDate } from "./transactionDateNormalizationService.js";
@@ -19,18 +18,22 @@ function sideOf(row = {}) {
   return side;
 }
 
-export function buildHistoricalSecurityLotLedger({ transactions = [], symbol, currentQuantity = null, currentAveragePrice = null, costBasisMethod = "FIFO" } = {}) {
+export function buildHistoricalSecurityLotLedger({ transactions = [], symbol, currentQuantity = null, currentAveragePrice = null, costBasisMethod = "FIFO", strictCanonical = false } = {}) {
   const target = canonicalSecuritySymbol(symbol);
-  const rows = (Array.isArray(transactions) ? transactions : [])
+  const candidates = (Array.isArray(transactions) ? transactions : [])
     .map((row) => ({ ...row, rawSymbol: row.rawSymbol || row.symbol || null, symbol: canonicalSecuritySymbol(row.canonicalSymbol || row.symbol), canonicalSymbol: canonicalSecuritySymbol(row.canonicalSymbol || row.symbol) }))
-    .filter((row) => canonicalSecuritySymbol(row.canonicalSymbol || row.symbol) === target)
-    .filter(isCompletedLotExecution)
+    .filter((row) => canonicalSecuritySymbol(row.canonicalSymbol || row.symbol) === target);
+  const rows = candidates
+    .filter(row => (!strictCanonical || (row.canAffectFifo !== false && row.fifoEligible !== false && row.executionConfirmed !== false)) && isCompletedLotExecution(row))
     .sort((a, b) => dateKey(a.executionDate || a.date || a.createdAt) - dateKey(b.executionDate || b.date || b.createdAt));
 
   const acquisitions = [];
   const historicalSales = [];
   const openQueue = [];
   const issues = [];
+  if (strictCanonical && candidates.length !== rows.length) {
+    issues.push({ code: "CANONICAL_EXECUTION_NOT_FIFO_READY" });
+  }
 
   rows.forEach((row) => {
     const side = sideOf(row);
@@ -40,8 +43,18 @@ export function buildHistoricalSecurityLotLedger({ transactions = [], symbol, cu
     const dateEvidence = normalizeEvidenceDate(date);
     const brokerReference = row.brokerReference || row.orderNo || row.id || null;
 
+    if (!dateEvidence.valid || !(quantity > 0) || !(price > 0) ||
+        !["BUY", "SELL"].includes(side)) {
+      issues.push({ code: "INVALID_FIFO_EXECUTION", brokerReference });
+      return;
+    }
+
     if (side === "BUY") {
       const fees = n(row.fees || row.totalFees || row.charges);
+      if (fees < 0) {
+        issues.push({ code: "INVALID_ACQUISITION_FEES", brokerReference });
+        return;
+      }
       const lot = {
         brokerReference,
         acquisitionDate: date,
@@ -113,6 +126,7 @@ export function buildHistoricalSecurityLotLedger({ transactions = [], symbol, cu
       unitCost: lot.unitCost,
       originalUnitPrice: lot.originalUnitPrice,
       feesKnown: lot.feesKnown,
+      acquisitionDate: lot.acquisitionDate,
       date: lot.acquisitionDate,
       normalizedDate: lot.acquisitionDateNormalized || null,
       dateMethod: lot.acquisitionDateMethod || null,
@@ -120,10 +134,8 @@ export function buildHistoricalSecurityLotLedger({ transactions = [], symbol, cu
     }));
 
   const hasBrokerPosition = currentQuantity !== null && currentQuantity !== undefined;
-  const fifo = hasBrokerPosition
-    ? reconstructFifoAcquisitionLots({ transactions: rows, symbol: target, currentQuantity, currentAveragePrice })
-    : null;
-  const openLots = fifo?.available ? fifo.lots : rawOpenLots;
+  // Broker quantity verifies the lot ledger; broker WAP never rewrites lot costs.
+  const openLots = rawOpenLots;
   const ledgerQuantity = rawOpenLots.reduce((sum, lot) => sum + n(lot.quantity), 0);
   const quantityMatches = !hasBrokerPosition || Math.abs(ledgerQuantity - n(currentQuantity)) <= EPSILON;
   const available = rows.length > 0 && issues.length === 0 && quantityMatches;
@@ -152,12 +164,7 @@ export function buildHistoricalSecurityLotLedger({ transactions = [], symbol, cu
       ledgerQuantity,
       quantityMatches
     },
-    calibration: fifo ? {
-      status: fifo.status,
-      calibratedToBrokerAverage: fifo.calibratedToBrokerAverage,
-      calibrationFactor: fifo.calibrationFactor,
-      reconstructedAverage: fifo.reconstructedAverage
-    } : null,
+    calibration: null,
     issues
   };
 }

@@ -34,6 +34,7 @@ import {
   analyzeAverageCostSale,
   analyzeWeightedAverageBuy
 } from "../src/features/trading/weightedAverageBuyGuardService";
+import { loadCanonicalFifoEvidence } from "../src/features/trading/brokerLotHistoryEvidenceService";
 import { buildAccountAwareFifoLedger } from "../src/features/trading/accountAwareFifoLedgerService";
 import {
   aggregateUnifiedHoldingsBySymbol
@@ -95,6 +96,9 @@ export default function Trade() {
           if(!Array.isArray(portfolio?.holdings)||portfolio.availableCash==null||!Number.isFinite(Number(portfolio.availableCash))) throw Error("Verified REAL portfolio unavailable.");
           next.holdings=overlayCanonicalNseQuotes(portfolio.holdings,quotes).holdings;
           next.cash=Number(portfolio.availableCash);
+          // FIFO is read-only. A history-read failure does not prevent a BUY or
+          // non-FIFO scenario; it prevents presenting unsupported FIFO advice.
+          next.fifoHistory=await loadCanonicalFifoEvidence().catch(()=>null);
         }
         const current=await getStoredAccessToken();
         if(!active || !validSession(next,current)) return;
@@ -174,7 +178,7 @@ function TradeTicket({context}) {
   const [activeExecution, setActiveExecution] = useState(null);
   const [reviewBlockedFeedback, setReviewBlockedFeedback] = useState(null);
   const [securityPickerOpen, setSecurityPickerOpen] = useState(false);
-  const [realTransactions, setRealTransactions] = useState([]);
+  const fifoHistory = context.fifoHistory;
   const [saleCostMethod, setSaleCostMethod] = useState("FIFO");
   const [removedLotAveragePrice, setRemovedLotAveragePrice] = useState("");
   const [scenarioExtraCharges, setScenarioExtraCharges] = useState("0");
@@ -527,64 +531,16 @@ function TradeTicket({context}) {
 
   const fifoEvidence = useMemo(
     () =>
-      existingHolding
+      averageCostMode && existingHolding
         ? buildAccountAwareFifoLedger({
             holding: existingHolding,
-            transactions: realTransactions,
+            transactions: fifoHistory?.records || [],
+            authorityAccountKeys: fifoHistory?.accountKeys || [],
             symbol: selectedStock.symbol
           })
         : null,
-    [realTransactions, selectedStock.symbol, existingHolding]
+    [averageCostMode, fifoHistory, selectedStock.symbol, existingHolding]
   );
-
-  useEffect(() => {
-    if (!fifoEvidence || selectedStock?.symbol !== "JUB") return;
-
-    const acquisitions = Array.isArray(fifoEvidence?.acquisitions)
-      ? fifoEvidence.acquisitions
-      : [];
-
-    const historicalSales = Array.isArray(fifoEvidence?.historicalSales)
-      ? fifoEvidence.historicalSales
-      : [];
-
-    const issues = Array.isArray(fifoEvidence?.issues)
-      ? fifoEvidence.issues
-      : [];
-
-    console.log("M20AG JUB RECONCILIATION", {
-      brokerQty: Number(existingHolding?.quantity || 0),
-      ledgerQty: Number(fifoEvidence?.reconstructedQuantity || 0),
-      difference:
-        Number(fifoEvidence?.reconstructedQuantity || 0) -
-        Number(existingHolding?.quantity || 0),
-      status: fifoEvidence?.status || "UNKNOWN",
-      available: fifoEvidence?.available === true,
-      issues,
-      buyCount: acquisitions.length,
-      sellCount: historicalSales.length,
-      buys: acquisitions.map((lot) => ({
-        date: lot?.acquisitionDate || null,
-        ref: lot?.brokerReference || null,
-        originalQty: Number(lot?.originalQuantity || 0),
-        consumedQty: Number(lot?.historicallyConsumedQuantity || 0),
-        remainingQty: Number(lot?.remainingQuantity || 0),
-        status: lot?.status || null
-      })),
-      sells: historicalSales.map((sale) => ({
-        date: sale?.saleDate || null,
-        ref: sale?.saleBrokerReference || null,
-        qty: Number(sale?.saleQuantity || 0),
-        consumedLots: Array.isArray(sale?.consumedLots)
-          ? sale.consumedLots
-          : []
-      }))
-    });
-  }, [
-    fifoEvidence,
-    selectedStock?.symbol,
-    existingHolding?.quantity
-  ]);
 
   const averageGuard = useMemo(() => {
     if (!existingHolding) return null;
@@ -1977,8 +1933,29 @@ function TradeTicket({context}) {
                       } remaining acquisition lot${
                         fifoOpenLots.length === 1 ? "" : "s"
                       }.`
-                    : "Complete transaction history does not reconcile to the current broker holding. Coach G will not fabricate the FIFO result; review the transaction reconciliation report or use Specific Lot."}
+                    : "Authorized canonical execution history is unavailable or does not reconcile to the current broker holding. Review Transaction Reconciliation; no FIFO lots will be invented."}
                 </Text>
+                {fifoEvidence?.available && averageGuard?.available && averageGuard.removedLots?.length ? (
+                  <View style={styles.lotList}>
+                    <Text style={styles.lotTitle}>FIFO sale allocation</Text>
+                    {fifoEvidence.accountLedgers?.length > 1 ? (
+                      <Text style={styles.small}>Combined-account simulation only; each lot belongs to the indicated broker account.</Text>
+                    ) : null}
+                    {averageGuard.removedLots.map((lot, index) => (
+                      <View key={`${lot.brokerAccountKey}-${lot.brokerReference}-${index}`}>
+                        <Text style={styles.lotTitle}>{lot.normalizedDate || lot.date || "Date unavailable"}</Text>
+                        <Text style={styles.small}>{lot.brokerAccountKey} · {lot.brokerReference || "Reference unavailable"}</Text>
+                        <Info label="Available shares" value={String(lot.availableQuantity)} />
+                        <Info label="Shares to sell" value={String(lot.quantity)} />
+                        <Info label="Shares remaining in lot" value={String(lot.remainingQuantity)} />
+                        <Info label="Original execution price" value={`KES ${money(lot.originalUnitPrice)}`} />
+                        <Info label="Evidenced FIFO unit cost" value={`KES ${money(lot.unitCost)}`} />
+                        <Info label="Released lot cost" value={`KES ${money(lot.cost)}`} />
+                        {!lot.feesKnown ? <Text style={styles.small}>Purchase fees not evidenced in this lot; cost estimate excludes unknown fees.</Text> : null}
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
                 {!fifoEvidence?.available ? (
                   <Pressable
                     style={styles.reconciliationButton}
@@ -2218,11 +2195,14 @@ function TradeTicket({context}) {
           ) : (
             <>
               <Info
-                label="Current Weighted Average"
+                label={side === "SELL" && averageGuard.costBasisMethod === "FIFO" ? "Broker Weighted Average" : "Current Weighted Average"}
                 value={`KES ${money(
                   averageGuard.currentAveragePrice
                 )}`}
               />
+              {side === "SELL" && averageGuard.fifoCurrentAveragePrice != null ? (
+                <Info label="Current FIFO Lot Average" value={`KES ${money(averageGuard.fifoCurrentAveragePrice)}`} />
+              ) : null}
 
               {side === "BUY" ? (
                 <>
@@ -2313,7 +2293,7 @@ function TradeTicket({context}) {
                     )}
                   />
                   <Info
-                    label="Projected Remaining WAP"
+                    label={averageGuard.costBasisMethod === "FIFO" ? "Projected Remaining FIFO Average" : "Projected Remaining WAP"}
                     value={
                       averageGuard.remainingAveragePrice ===
                       null
@@ -2324,7 +2304,7 @@ function TradeTicket({context}) {
                     }
                   />
                   <Info
-                    label="Projected WAP Change"
+                    label={averageGuard.costBasisMethod === "FIFO" ? "Projected FIFO Average Change" : "Projected WAP Change"}
                     value={
                       averageGuard.remainingAverageChange ===
                       null
@@ -2355,33 +2335,7 @@ function TradeTicket({context}) {
                     }
                   />
 
-                  {averageGuard.removedLots?.length ? (
-                    <View style={styles.lotList}>
-                      <Text style={styles.lotTitle}>
-                        FIFO shares expected to be sold first
-                      </Text>
 
-                      {averageGuard.removedLots.map(
-                        (lot, index) => (
-                          <Text
-                            key={`${lot.date}-${index}`}
-                            style={styles.small}
-                          >
-                            {lot.normalizedDate ||
-                              lot.date ||
-                              "Date unavailable"}
-                            : {lot.quantity} shares bought
-                            at KES{" "}
-                            {money(
-                              lot.originalUnitPrice
-                            )}
-                            ; calibrated cost KES{" "}
-                            {money(lot.unitCost)}
-                          </Text>
-                        )
-                      )}
-                    </View>
-                  ) : null}
                 </>
               )}
 

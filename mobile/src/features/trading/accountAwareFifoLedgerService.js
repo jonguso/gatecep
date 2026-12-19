@@ -2,6 +2,9 @@ import {
   buildHistoricalSecurityLotLedger
 } from "./historicalSecurityLotLedgerService.js";
 
+import { canonicalFifoAccountKey } from "./brokerLotHistoryEvidenceService.js";
+import { canonicalSecuritySymbol } from "./securityIdentityService.js";
+
 function clean(value) {
   return String(value ?? "").trim();
 }
@@ -43,7 +46,8 @@ function holdingAveragePrice(row) {
 export function buildAccountAwareFifoLedger({
   holding = null,
   transactions = [],
-  symbol
+  symbol,
+  authorityAccountKeys = null
 } = {}) {
   if (!holding) {
     return null;
@@ -56,6 +60,67 @@ export function buildAccountAwareFifoLedger({
     holding.sourceRows.length
       ? holding.sourceRows
       : [holding];
+
+  if (Array.isArray(authorityAccountKeys)) {
+    const trustedKeys = new Set(authorityAccountKeys.map(canonicalFifoAccountKey));
+    const grouped = new Map();
+    const unavailable = (status, accountLedgers = []) => ({
+      available: false, status, accountLedgers, openLots: [],
+      reconstructedQuantity: accountLedgers.reduce((sum, row) =>
+        sum + number(row.ledger?.reconstructedQuantity), 0)
+    });
+    for (const row of sourceRows) {
+      const quantity = holdingQuantity(row);
+      if (quantity === 0) continue;
+      const key = canonicalFifoAccountKey(accountKeyOf(row));
+      if (!key || quantity < 0) return unavailable("ACCOUNT_IDENTITY_REQUIRED");
+      grouped.set(key, (grouped.get(key) || 0) + quantity);
+    }
+    const expectedQuantity = holdingQuantity(holding);
+    if (!grouped.size || Math.abs([...grouped.values()].reduce((a,b) => a+b, 0) -
+        expectedQuantity) > 0.000001) {
+      return unavailable("ACCOUNT_HOLDINGS_INCOMPLETE");
+    }
+    for (const row of transactions) {
+      if (canonicalSecuritySymbol(row.canonicalSymbol || row.symbol) !==
+          canonicalSecuritySymbol(canonicalSymbol)) continue;
+      const key = canonicalFifoAccountKey(accountKeyOf(row));
+      if (!key || !trustedKeys.has(key)) return unavailable("CANONICAL_HISTORY_UNAVAILABLE");
+      if (!grouped.has(key)) grouped.set(key, 0);
+    }
+    const accountLedgers = [];
+    for (const [brokerAccountKey, currentQuantity] of grouped) {
+      if (!trustedKeys.has(brokerAccountKey)) {
+        return unavailable("CANONICAL_HISTORY_UNAVAILABLE", accountLedgers);
+      }
+      const ledger = buildHistoricalSecurityLotLedger({
+        transactions: transactions.filter(row =>
+          canonicalFifoAccountKey(accountKeyOf(row)) === brokerAccountKey),
+        symbol: canonicalSymbol,
+        currentQuantity,
+        strictCanonical: true
+      });
+      accountLedgers.push({ brokerAccountKey, ledger });
+    }
+    const reconstructedQuantity = accountLedgers.reduce((sum, row) =>
+      sum + number(row.ledger.reconstructedQuantity), 0);
+    const failed = accountLedgers.find(row => !row.ledger.available);
+    if (failed) return unavailable(failed.ledger.status, accountLedgers);
+    // Merge only after EACH account reconciles; the combined view is a simulation,
+    // not one broker's execution instruction. Every lot retains its account.
+    const tagged = field => accountLedgers.flatMap(({ brokerAccountKey, ledger }) =>
+      ledger[field].map(row => ({ ...row, brokerAccountKey })));
+    const openLots = tagged("openLots").sort((a,b) =>
+      clean(a.normalizedDate).localeCompare(clean(b.normalizedDate)) ||
+      clean(a.brokerAccountKey).localeCompare(clean(b.brokerAccountKey)));
+    return {
+      available: true, status: "HISTORICAL_LOT_LEDGER_RECONCILED",
+      costBasisMethod: "FIFO", symbol: canonicalSymbol, accountAware: true,
+      reconstructedQuantity, accountLedgers, openLots,
+      acquisitions: tagged("acquisitions"), historicalSales: tagged("historicalSales"),
+      issues: []
+    };
+  }
 
   const positiveRows =
     sourceRows.filter(
@@ -176,8 +241,8 @@ export function buildAccountAwareFifoLedger({
    */
   openLots.sort((a, b) => {
     const dateCompare =
-      clean(a?.acquisitionDate).localeCompare(
-        clean(b?.acquisitionDate)
+      clean(a?.normalizedDate || a?.acquisitionDate).localeCompare(
+        clean(b?.normalizedDate || b?.acquisitionDate)
       );
 
     if (dateCompare !== 0) {

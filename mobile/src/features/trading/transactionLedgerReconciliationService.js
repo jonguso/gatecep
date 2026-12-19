@@ -1,209 +1,145 @@
-import { isCompletedLotExecution } from "./brokerLotHistoryEvidenceService.js";
-import { buildMonthlyPositionRegister, buildThreeWayPositionReconciliation } from "./monthlyPositionRegisterService.js";
+import { canonicalFifoAccountKey, isCompletedLotExecution, loadCanonicalFifoContext } from "./brokerLotHistoryEvidenceService.js";
+import { buildHistoricalSecurityLotLedger } from "./historicalSecurityLotLedgerService.js";
 import { normalizeTransactionDateEvidence } from "./transactionDateNormalizationService.js";
-import { canonicalSecuritySymbol, canonicalizeSecuritySymbol } from "./securityIdentityService.js";
+import { canonicalSecuritySymbol } from "./securityIdentityService.js";
 
 const EPSILON = 0.000001;
-const n = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
-const text = (value) => String(value ?? "").trim();
+const n = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+const text = value => String(value ?? "").trim();
+const accountOf = row => canonicalFifoAccountKey(row?.brokerAccountKey || row?.broker);
 
-function parseArray(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function sideOf(row = {}) {
+function sideOf(row) {
   const side = text(row.side || row.type).toUpperCase();
   if (side === "B" || side.includes("BUY")) return "BUY";
-  if (side === "S" || side.includes("SELL") || side.includes("SALE")) return "SELL";
+  if (side === "S" || side.includes("SELL")) return "SELL";
   return side || "UNKNOWN";
 }
 
-function dateOf(row = {}) {
-  return row.executionDate || row.date || row.createdAt || null;
-}
+export function buildTransactionLedgerReconciliation({
+  verified = [], unverified = [], holdings = [], authorityAccountKeys = [],
+  unavailableAccountKeys = []
+} = {}) {
+  const trusted = new Set(authorityAccountKeys.map(canonicalFifoAccountKey));
+  const raw = [...verified, ...unverified];
+  const groups = new Map();
+  const seen = new Set();
+  const groupFor = (symbol, brokerAccountKey) => {
+    const key = JSON.stringify([symbol, brokerAccountKey]);
+    if (!groups.has(key)) groups.set(key, {
+      symbol, brokerAccountKey, brokerQuantity: 0, sourceRows: [], rows: []
+    });
+    return groups.get(key);
+  };
 
-function dateKey(value) {
-  if (!value) return 0;
-  const direct = Date.parse(`${value}T00:00:00Z`);
-  return Number.isFinite(direct) ? direct : 0;
-}
-
-function evidenceKey(row = {}) {
-  return text(row.brokerReference || row.id || `${dateOf(row)}-${canonicalSecuritySymbol(row.canonicalSymbol || row.symbol)}-${sideOf(row)}-${row.quantity}-${row.price}`);
-}
-
-function analyticalExclusionReasons(row = {}) {
-  const reasons = [];
-  const status = text(row.status || row.orderStatus).toUpperCase();
-  const side = sideOf(row);
-  const quantity = n(row.quantity || row.filledQuantity || row.tradedQuantity);
-  const price = n(row.price || row.averagePrice || row.executionPrice);
-  const date = text(dateOf(row));
-
-  if (!text(row.symbol)) reasons.push("SYMBOL_REQUIRED");
-  if (!["BUY", "SELL"].includes(side)) reasons.push("SIDE_REQUIRED");
-  if (!(quantity > 0)) reasons.push("EXECUTED_QUANTITY_REQUIRED");
-  if (!(price > 0)) reasons.push("EXECUTED_PRICE_REQUIRED");
-  if (!date) reasons.push("EXECUTION_DATE_REQUIRED");
-  if (!["FULLY TRADED", "PARTIALLY TRADED", "FILLED", "COMPLETED", "SETTLED"].some((accepted) => status.includes(accepted))) {
-    reasons.push(["REJECTED", "REFUSED", "CANCELLED", "CANCELED", "EXPIRED"].some((blocked) => status.includes(blocked))
-      ? "TRADE_NOT_EXECUTED"
-      : "COMPLETED_EXECUTION_STATUS_REQUIRED");
-  }
-  return reasons;
-}
-
-export function buildTransactionLedgerReconciliation({ verified = [], unverified = [], holdings = [], monthlyPositionStatements = [] } = {}) {
-  const raw = [
-    ...parseArray(verified).map((row) => ({ ...row, evidenceBucket: "VERIFIED_HISTORY" })),
-    ...parseArray(unverified).map((row) => ({ ...row, evidenceBucket: "UNVERIFIED_HISTORY" }))
-  ];
-
-  const holdingMap = new Map();
-  for (const holding of (Array.isArray(holdings) ? holdings : [])) {
-    const rawSymbol = text(holding.symbol || holding.ticker).toUpperCase();
-    const canonicalSymbol = canonicalSecuritySymbol(rawSymbol);
-    const prior = holdingMap.get(canonicalSymbol);
-    // Alias rows representing the same security are combined only when multiple rows actually exist.
-    holdingMap.set(canonicalSymbol, prior ? { ...holding, rawSymbols:[...(prior.rawSymbols || [prior.rawSymbol || prior.symbol]), rawSymbol], symbol:canonicalSymbol, quantity:n(prior.quantity ?? prior.qty)+n(holding.quantity ?? holding.qty) } : { ...holding, rawSymbol, symbol:canonicalSymbol });
+  for (const holding of holdings) {
+    const symbol = canonicalSecuritySymbol(holding.symbol || holding.ticker);
+    const group = groupFor(symbol, accountOf(holding));
+    group.brokerQuantity += n(holding.quantity ?? holding.qty ?? holding.shares);
   }
 
-  const seenAnalytical = new Set();
-  const rows = raw.map((row, sourceIndex) => {
-    const rawSymbol = text(row.rawSymbol || row.symbol).toUpperCase();
+  raw.forEach((row, sourceIndex) => {
     const symbol = canonicalSecuritySymbol(row.canonicalSymbol || row.symbol);
+    const brokerAccountKey = accountOf(row);
+    const group = groupFor(symbol, brokerAccountKey);
+    const date = normalizeTransactionDateEvidence(row);
     const side = sideOf(row);
     const quantity = n(row.quantity || row.filledQuantity || row.tradedQuantity);
     const price = n(row.price || row.averagePrice || row.executionPrice);
-    const status = text(row.status || row.orderStatus).toUpperCase() || "UNKNOWN";
-    const key = evidenceKey(row) || `ROW-${sourceIndex}`;
-    const completed = isCompletedLotExecution(row);
-    const duplicate = completed && seenAnalytical.has(key);
-    if (completed && !duplicate) seenAnalytical.add(key);
-    const exclusionReasons = analyticalExclusionReasons(row);
-    if (duplicate) exclusionReasons.push("DUPLICATE_EVIDENCE");
-    const fifoIncluded = completed && !duplicate;
-    const canonicalEligible = fifoIncluded && row.canAffectRealPortfolio !== false;
-    if (fifoIncluded && row.canAffectRealPortfolio === false) exclusionReasons.push("REAL_PORTFOLIO_EVIDENCE_NOT_VERIFIED");
+    const executionId = text(row.exchangeOrderNo || row.exchangeOrderNumber || row.exchangeOrderId);
+    const identity = JSON.stringify([brokerAccountKey, executionId]);
+    const reasons = [];
+    if (!brokerAccountKey || !trusted.has(brokerAccountKey)) reasons.push("CANONICAL_HISTORY_UNAVAILABLE");
+    if (!executionId || seen.has(identity)) reasons.push("INVALID_OR_DUPLICATE_EXECUTION_ID");
+    if (executionId) seen.add(identity);
+    if (!symbol || !date.executionDate || !["BUY", "SELL"].includes(side) ||
+        !(quantity > 0) || !(price > 0) || row.canAffectFifo === false ||
+        row.fifoEligible === false || row.executionConfirmed === false || !isCompletedLotExecution(row)) {
+      reasons.push("EXECUTION_NOT_FIFO_READY");
+    }
+    const fifoIncluded = reasons.length === 0;
+    group.sourceRows.push(row);
+    group.rows.push({
+      id: executionId || `ROW-${sourceIndex}`, sourceIndex, brokerAccountKey,
+      rawSymbol: text(row.rawSymbol || row.symbol), symbol, canonicalSymbol: symbol,
+      rawDate: date.rawExecutionDate, date: date.executionDate,
+      executionDate: date.executionDate, rawExecutionDate: date.rawExecutionDate,
+      settlementDate: date.settlementDate,
+      dateNormalizationMethod: date.executionDateMethod,
+      effectiveDate: date.executionDate,
+      side, quantity, price,
+      status: text(row.status || row.orderStatus).toUpperCase() || "UNKNOWN",
+      brokerReference: row.brokerReference || row.id || executionId || null,
+      fifoIncluded, canonicalEligible: fifoIncluded, exclusionReasons: reasons
+    });
+  });
 
-    return {
-      id: key,
-      sourceIndex,
-      evidenceBucket: row.evidenceBucket,
-      provenance: row.source || row.fileName || row.evidenceBucket,
-      rawSymbol,
-      symbol,
-      canonicalSymbol: symbol,
-      sector: row.sector || holdingMap.get(symbol)?.sector || null,
-      rawDate: dateOf(row),
-      date: normalizeTransactionDateEvidence(row).executionDate || dateOf(row),
-      executionDate: normalizeTransactionDateEvidence(row).executionDate,
-      settlementDate: normalizeTransactionDateEvidence(row).settlementDate,
-      rawExecutionDate: normalizeTransactionDateEvidence(row).rawExecutionDate,
-      rawSettlementDate: normalizeTransactionDateEvidence(row).rawSettlementDate,
-      dateNormalizationMethod: normalizeTransactionDateEvidence(row).executionDateMethod,
-      settlementDateNormalizationMethod: normalizeTransactionDateEvidence(row).settlementDateMethod,
-      effectiveDate: normalizeTransactionDateEvidence(row).effectiveDate,
-      effectiveDateRole: normalizeTransactionDateEvidence(row).effectiveDateRole,
-      side,
-      quantity,
-      price,
-      value: n(row.value || quantity * price),
-      fees: n(row.totalFees ?? row.fees ?? row.charges),
-      status,
-      brokerReference: row.brokerReference || row.id || null,
-      broker: row.broker || null,
-      settlementStatus: row.settlementStatus || null,
-      fifoIncluded,
-      canonicalEligible,
-      exclusionReasons: [...new Set(exclusionReasons)]
-    };
-  }).sort((a, b) => dateKey(a.effectiveDate || a.date) - dateKey(b.effectiveDate || b.date) || a.sourceIndex - b.sourceIndex);
-
-  const symbols = [...new Set([
-    ...rows.map((row) => row.symbol),
-    ...holdingMap.keys()
-  ].filter(Boolean))].sort();
-
-  const securities = symbols.map((symbol) => {
+  const bySymbol = new Map();
+  for (const group of groups.values()) {
+    const { symbol, brokerAccountKey, brokerQuantity } = group;
     let runningQuantity = 0;
-    const securityRows = rows.filter((row) => row.symbol === symbol).map((row) => {
-      if (row.fifoIncluded) {
-        runningQuantity += row.side === "SELL" ? -row.quantity : row.quantity;
-      }
+    const rows = group.rows.sort((a,b) =>
+      text(a.executionDate).localeCompare(text(b.executionDate)) || a.sourceIndex-b.sourceIndex
+    ).map(row => {
+      if (row.fifoIncluded) runningQuantity += row.side === "SELL" ? -row.quantity : row.quantity;
       return { ...row, runningQuantity: row.fifoIncluded ? runningQuantity : null };
     });
-    const holding = holdingMap.get(symbol);
-    const brokerQuantity = holding ? n(holding.quantity ?? holding.qty) : 0;
-    const difference = runningQuantity - brokerQuantity;
-    const reconciled = Math.abs(difference) <= EPSILON;
+    // Reconstruct the actual open lots, including historic sales. Equality of
+    // signed totals alone is not sufficient when a historical sale was unmatched.
+    const ledger = buildHistoricalSecurityLotLedger({
+      symbol, transactions: group.sourceRows, currentQuantity: brokerQuantity,
+      strictCanonical: true
+    });
+    const hasAuthority = Boolean(brokerAccountKey) && trusted.has(brokerAccountKey);
+    // Empty, established history is valid only for a zero position.
+    const closedEmpty = !group.sourceRows.length && Math.abs(brokerQuantity) <= EPSILON;
+    const reconciled = hasAuthority && rows.every(row => row.fifoIncluded) &&
+      (ledger.available || closedEmpty) && Math.abs(runningQuantity - brokerQuantity) <= EPSILON;
+    const account = {
+      brokerAccountKey: brokerAccountKey || "UNSCOPED",
+      brokerQuantity, ledgerQuantity: runningQuantity, difference: runningQuantity - brokerQuantity,
+      reconciled, status: reconciled ? "RECONCILED" : !hasAuthority ? "CANONICAL_HISTORY_UNAVAILABLE" :
+        rows.some(row => !row.fifoIncluded) ? "EXECUTION_EVIDENCE_GAP" : ledger.status,
+      excludedCount: rows.filter(row => !row.fifoIncluded).length, rows
+    };
+    if (!bySymbol.has(symbol)) bySymbol.set(symbol, []);
+    bySymbol.get(symbol).push(account);
+  }
+  const securities = [...bySymbol.entries()].sort(([a],[b]) => a.localeCompare(b)).map(([symbol, accounts]) => {
+    const brokerQuantity = accounts.reduce((sum, row) => sum + row.brokerQuantity, 0);
+    const ledgerQuantity = accounts.reduce((sum, row) => sum + row.ledgerQuantity, 0);
+    const reconciled = accounts.every(row => row.reconciled);
+    const rows = accounts.flatMap(row => row.rows).sort((a,b) =>
+      text(a.executionDate).localeCompare(text(b.executionDate)) || a.sourceIndex-b.sourceIndex);
     return {
-      rawSymbols: [...new Set([...(holding?.rawSymbols || [holding?.rawSymbol || holding?.symbol].filter(Boolean)), ...securityRows.map((row)=>row.rawSymbol).filter(Boolean)])],
-      symbol,
-      canonicalSymbol: symbol,
-      sector: holding?.sector || securityRows.find((row) => row.sector)?.sector || null,
-      brokerQuantity,
-      ledgerQuantity: runningQuantity,
-      difference,
-      reconciled,
+      symbol, canonicalSymbol: symbol, accounts, brokerQuantity, ledgerQuantity,
+      difference: ledgerQuantity - brokerQuantity, reconciled,
       status: reconciled ? "RECONCILED" : "NOT_RECONCILED",
-      includedCount: securityRows.filter((row) => row.fifoIncluded).length,
-      excludedCount: securityRows.filter((row) => !row.fifoIncluded || !row.canonicalEligible).length,
-      rows: securityRows
+      includedCount: rows.filter(row => row.fifoIncluded).length,
+      excludedCount: rows.filter(row => !row.fifoIncluded).length, rows
     };
   });
-
-  const monthlyPositionRegister = buildMonthlyPositionRegister(monthlyPositionStatements);
-  const threeWay = buildThreeWayPositionReconciliation({
-    register: monthlyPositionRegister,
-    holdings,
-    transactions: rows.filter((row) => row.fifoIncluded)
-  });
-
+  const rows = securities.flatMap(item => item.rows);
   return {
-    version: "PC-030M20AL",
-    priorVersion: "PC-030M20AK",
-    evidenceDriven: true,
-    readOnly: true,
-    mutatesRealPortfolio: false,
-    mutatesPracticePortfolio: false,
-    securities,
-    rows,
-    monthlyPositionRegister,
-    threeWay,
+    version: "CANONICAL_FIFO_RECONCILIATION_V1",
+    evidenceDriven: true, readOnly: true, mutatesRealPortfolio: false,
+    mutatesPracticePortfolio: false, securities, rows, unavailableAccountKeys,
     summary: {
       securityCount: securities.length,
-      reconciledCount: securities.filter((item) => item.reconciled).length,
-      gapCount: securities.filter((item) => !item.reconciled).length,
+      reconciledCount: securities.filter(item => item.reconciled).length,
+      gapCount: securities.filter(item => !item.reconciled).length,
       evidenceRowCount: rows.length,
-      fifoIncludedCount: rows.filter((row) => row.fifoIncluded).length,
-      excludedOrRestrictedCount: rows.filter((row) => !row.fifoIncluded || !row.canonicalEligible).length
+      fifoIncludedCount: rows.filter(row => row.fifoIncluded).length,
+      excludedOrRestrictedCount: rows.filter(row => !row.fifoIncluded).length
     }
   };
 }
 
 export async function loadTransactionLedgerReconciliation() {
-  const [{ userGetItem }, { loadUnifiedPortfolioRuntime }] = await Promise.all([
-    import("../../services/auth/userStorage.js"),
-    import("../../portfolio/unifiedPortfolioApi.js")
-  ]);
-  const [verifiedRaw, unverifiedRaw, monthlyPositionStatementsRaw, portfolio] = await Promise.all([
-    userGetItem("transactionHistory"),
-    userGetItem("unverifiedTransactionHistory"),
-    userGetItem("cdscMonthlyPositionStatements"),
-    loadUnifiedPortfolioRuntime({ broker: "ALL" }).catch(() => null)
-  ]);
+  const context = await loadCanonicalFifoContext();
   return buildTransactionLedgerReconciliation({
-    verified: verifiedRaw,
-    unverified: unverifiedRaw,
-    holdings: portfolio?.holdings || [],
-    monthlyPositionStatements: monthlyPositionStatementsRaw
+    verified: context.records,
+    holdings: context.holdings,
+    authorityAccountKeys: context.accountKeys,
+    unavailableAccountKeys: context.unavailableAccountKeys
   });
 }

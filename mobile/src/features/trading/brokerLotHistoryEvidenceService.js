@@ -181,3 +181,124 @@ export async function loadBrokerLotHistoryEvidence({
       ).length
   };
 }
+
+// RELEASE-07I-FIFO-11D: active REAL FIFO reads server history, never the
+// compatibility projection. No hydration, append, reset or storage write.
+export function canonicalFifoAccountKey(value) {
+  const parts = String(value ?? "").trim().toUpperCase().split("|");
+  if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) return "";
+  const broker = parts[0].trim();
+  const canonical = ["AIB", "AIB AXYS", "AIB-AXYS"].includes(broker)
+    ? "AIB"
+    : ["ABC", "ABC CAPITAL"].includes(broker) ? "ABC" : broker;
+  return canonical + "|" + parts[1].trim();
+}
+
+async function loadFifoSession() {
+  const [{ getStoredAccessToken }, { readRealGrant }, { readProductMode }] =
+    await Promise.all([
+      import("../auth/storage/authStorage.js"),
+      import("../auth/realGrantSession.uat01j3"),
+      import("../auth/realProductModeSession.uat01k1")
+    ]);
+  const token = await getStoredAccessToken();
+  const grant = token ? readRealGrant(token) : null;
+  if (!token || readProductMode(token) !== "REAL" || !grant) {
+    throw new Error("REAL_STEP_UP_REQUIRED");
+  }
+  return async () => {
+    const current = await getStoredAccessToken();
+    if (current !== token || readProductMode(current) !== "REAL" ||
+        readRealGrant(current) !== grant) {
+      throw new Error("REAL_STEP_UP_REQUIRED");
+    }
+  };
+}
+
+export async function loadCanonicalFifoEvidence() {
+  const requireSameSession = await loadFifoSession();
+  const [{ getUserBrokers }, { loadCanonicalBrokerTransactionHistory },
+    { mapCanonicalHistoryToVerifiedEvidence }] = await Promise.all([
+      import("../brokers/api/userBrokerApi.js"),
+      import("../transactions/api/transactionHistoryApi.js"),
+      import("../transactions/api/transactionHistoryCanonicalHydrationMapper.js")
+    ]);
+
+  const result = await getUserBrokers();
+  await requireSameSession();
+  if (result?.source !== "CLOUD" || !Array.isArray(result.brokers)) {
+    throw new Error("Authenticated server broker links are unavailable.");
+  }
+
+  const links = result.brokers
+    .filter(row => String(row?.status || "").toUpperCase() === "ACTIVE")
+    .map(row => ({
+      id: String(row?.id || "").trim(),
+      key: canonicalFifoAccountKey(
+        String(row?.broker || "") + "|" + String(row?.clientNumber || "")
+      )
+    }));
+  if (links.some(row => !row.id || !row.key) ||
+      new Set(links.map(row => row.id)).size !== links.length ||
+      new Set(links.map(row => row.key)).size !== links.length) {
+    throw new Error("Authenticated broker account identity is ambiguous.");
+  }
+
+  const results = await Promise.all(links.map(async ({ id, key }) => {
+    try {
+      await requireSameSession();
+      const canonical = await loadCanonicalBrokerTransactionHistory({ brokerLinkId: id });
+      if (canonical?.brokerLinkId !== id ||
+          canonicalFifoAccountKey(canonical.brokerAccountKey) !== key ||
+          canonical.authorityEstablished !== true ||
+          !Array.isArray(canonical.history) ||
+          canonical.count !== canonical.history.length) {
+        throw new Error("Canonical transaction authority is unavailable.");
+      }
+      const mapped = mapCanonicalHistoryToVerifiedEvidence({
+        brokerAccountKey: canonical.brokerAccountKey,
+        history: canonical.history
+      });
+      if (!Array.isArray(mapped) || mapped.length !== canonical.count) {
+        throw new Error("Canonical transaction mapping is incomplete.");
+      }
+      const ids = new Set();
+      const records = mapped.map(row => {
+        const id = String(row?.exchangeOrderNo || row?.exchangeOrderNumber ||
+          row?.exchangeOrderId || "").trim();
+        if ((row?.brokerAccountKey && canonicalFifoAccountKey(row.brokerAccountKey) !== key) ||
+            !id || ids.has(id)) {
+          throw new Error("Canonical transaction identity is invalid or duplicated.");
+        }
+        ids.add(id);
+        return { ...row, brokerAccountKey: key };
+      });
+      await requireSameSession();
+      return { key, available: true, records };
+    } catch {
+      // A failed link contributes no rows; never substitute a browser cache.
+      return { key, available: false, records: [] };
+    }
+  }));
+  await requireSameSession();
+  return {
+    source: "AUTHENTICATED_CANONICAL_FIFO_V1",
+    records: results.flatMap(row => row.records),
+    accountKeys: results.filter(row => row.available).map(row => row.key),
+    unavailableAccountKeys: results.filter(row => !row.available).map(row => row.key)
+  };
+}
+
+export async function loadCanonicalFifoContext() {
+  const requireSameSession = await loadFifoSession();
+  const { getRealPortfolio } = await import("../portfolio/api/realReadOnlyApi.uat01j3");
+  const [portfolio, evidence] = await Promise.all([
+    getRealPortfolio({ broker: "ALL" }),
+    loadCanonicalFifoEvidence()
+  ]);
+  await requireSameSession();
+  if (!Array.isArray(portfolio?.holdings)) {
+    throw new Error("Verified REAL holdings are unavailable.");
+  }
+  return { holdings: portfolio.holdings, ...evidence };
+}
