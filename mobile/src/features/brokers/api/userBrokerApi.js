@@ -97,6 +97,7 @@ export async function addUserBroker(payload) {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
+      "X-Real-Grant": requireUploadRealGrant(token),
       "Content-Type": "application/json"
     },
     body: JSON.stringify(payload)
@@ -105,7 +106,10 @@ export async function addUserBroker(payload) {
   const data = await response.json();
 
   if (!response.ok || !data.ok) {
-    throw new Error(data.error || "Unable to add broker");
+    const error = new Error(data?.error || data?.code || "Unable to add broker");
+    error.status = response.status;
+    error.code = data?.code || "BROKER_REGISTRATION_FAILED";
+    throw error;
   }
 
   return data.broker;

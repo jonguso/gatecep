@@ -289,6 +289,7 @@ app.use((req, res, next) => {
       (
         req.method === "POST" &&
         (
+          req.path === "/user-brokers" ||
           req.path === "/transactions/history/authority" ||
           req.path === "/transactions/history"
         )
