@@ -10,6 +10,9 @@ import {
 import { router, usePathname } from "expo-router";
 
 import { useAuth } from "../../features/auth/hooks/useAuth";
+import { getStoredAccessToken } from "../../features/auth/storage/authStorage";
+import { readRealGrant, clearRealGrant } from "../../features/auth/realGrantSession.uat01j3";
+import { readProductMode, selectProductMode } from "../../features/auth/realProductModeSession.uat01k1";
 
 export const WEB_SHELL_MIN_WIDTH = 1100;
 
@@ -30,6 +33,80 @@ function isActive(pathname, item) {
   return item.matches.some((match) => path === match || path.startsWith(`${match}/`));
 }
 
+// Navigation reflects authorization; it never grants access or extends a session.
+function hasActiveRealNavigation(accessToken) {
+  return typeof accessToken === "string" && !!accessToken &&
+    readProductMode(accessToken) === "REAL" && !!readRealGrant(accessToken);
+}
+
+function createRealNavigationObserver({ pathname, onStatus }) {
+  let active = true;
+  let refreshing = false;
+  let pressing = false;
+  let timer = null;
+
+  async function refresh() {
+    if (!active || refreshing || pressing) return;
+    refreshing = true;
+    try {
+      const token = await getStoredAccessToken();
+      if (active && !pressing) onStatus(hasActiveRealNavigation(token));
+    } catch {
+      if (active && !pressing) onStatus(false);
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  async function press(returnToPractice) {
+    if (!active || pressing) return;
+    pressing = true;
+    try {
+      if (returnToPractice) {
+        clearRealGrant();
+        selectProductMode("PRACTICE");
+        onStatus(false);
+        router.replace("/(tabs)/dashboard");
+        return;
+      }
+
+      // A grant may have arrived since the last observation. Do not open
+      // another password checkpoint when this session is already authorized.
+      let token = null;
+      try {
+        token = await getStoredAccessToken();
+      } catch {
+        // The existing password route remains responsible for sign-in/access checks.
+      }
+      if (!active) return;
+      if (hasActiveRealNavigation(token)) {
+        onStatus(true);
+        return;
+      }
+      onStatus(false);
+      if (pathname !== "/real-password-reauth") {
+        router.push("/real-password-reauth");
+      }
+    } finally {
+      pressing = false;
+    }
+  }
+
+  function start() {
+    if (!active || timer !== null) return;
+    void refresh();
+    timer = setInterval(refresh, 1000);
+  }
+
+  function dispose() {
+    active = false;
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+  }
+
+  return { refresh, press, start, dispose };
+}
+
 export function useWideWebShell() {
   const { width } = useWindowDimensions();
   return Platform.OS === "web" && width >= WEB_SHELL_MIN_WIDTH;
@@ -39,8 +116,39 @@ export default function WebTopNavigation() {
   const pathname = usePathname();
   const { user, loading } = useAuth();
   const wideWeb = useWideWebShell();
+  const ownerId = user?.id ?? null;
+  const visible = wideWeb && !loading && !!user &&
+    !HIDDEN_PATHS.has(String(pathname || ""));
+  const [realOwner, setRealOwner] = React.useState(null);
+  const observerRef = React.useRef(null);
 
-  if (!wideWeb || loading || !user || HIDDEN_PATHS.has(String(pathname || ""))) {
+  React.useEffect(() => {
+    if (!visible || !ownerId) {
+      setRealOwner(null);
+      return;
+    }
+
+    const observer = createRealNavigationObserver({
+      pathname,
+      onStatus: authorized => setRealOwner(authorized ? ownerId : null)
+    });
+    observerRef.current = { observer, pathname, ownerId };
+    observer.start();
+
+    return () => {
+      observer.dispose();
+      if (observerRef.current?.observer === observer) observerRef.current = null;
+    };
+  }, [visible, ownerId, pathname]);
+
+  const realActive = visible && !!ownerId && realOwner === ownerId;
+  const onRealPress = () => {
+    const scope = observerRef.current;
+    if (!scope || scope.ownerId !== ownerId || scope.pathname !== pathname) return;
+    void scope.observer.press(realActive);
+  };
+
+  if (!visible) {
     return null;
   }
 
@@ -60,12 +168,15 @@ export default function WebTopNavigation() {
         <View accessibilityRole="navigation" style={styles.nav}>
           {PRIMARY_NAV.map((item) => {
             const active = isActive(pathname, item);
+            const realItem = item.route === "/real-password-reauth";
+            const label = realItem && realActive ? "Return to Practice" : item.label;
             return (
               <Pressable
-                key={item.label}
+                key={item.route}
                 accessibilityRole="button"
+                accessibilityLabel={label}
                 accessibilityState={{ selected: active }}
-                onPress={() => router.push(item.route)}
+                onPress={realItem ? onRealPress : () => router.push(item.route)}
                 style={({ pressed }) => [
                   styles.navItem,
                   active && styles.navItemActive,
@@ -73,7 +184,7 @@ export default function WebTopNavigation() {
                 ]}
               >
                 <Text style={[styles.navText, active && styles.navTextActive]}>
-                  {item.label}
+                  {label}
                 </Text>
               </Pressable>
             );
