@@ -1535,10 +1535,9 @@ function TradeTicket({context}) {
               Scenario Cash (editable)
             </Text>
             <TextInput
-              value={String(cash)}
-              onChangeText={(value) =>
-                setCash(value.replace(/[^0-9.]/g, ""))
-              }
+              value={scenarioCashText(cash)}
+              onChangeText={(value) => setCash((previous) => editScenarioCash(value, previous))}
+              onBlur={() => setCash((previous) => typeof previous === "string" ? formatScenarioCash(previous) : previous)}
               keyboardType="numeric"
               style={styles.cashInput}
               accessibilityLabel="Editable scenario cash"
@@ -1697,10 +1696,9 @@ function TradeTicket({context}) {
                       Scenario Cash (editable)
                     </Text>
                     <TextInput
-                      value={String(cash)}
-                      onChangeText={(value) =>
-                        setCash(value.replace(/[^0-9.]/g, ""))
-                      }
+                      value={scenarioCashText(cash)}
+                      onChangeText={(value) => setCash((previous) => editScenarioCash(value, previous))}
+                      onBlur={() => setCash((previous) => typeof previous === "string" ? formatScenarioCash(previous) : previous)}
                       keyboardType="numeric"
                       style={styles.cashInput}
                       accessibilityLabel="Editable scenario cash"
@@ -1935,27 +1933,6 @@ function TradeTicket({context}) {
                       }.`
                     : "Authorized canonical execution history is unavailable or does not reconcile to the current broker holding. Review Transaction Reconciliation; no FIFO lots will be invented."}
                 </Text>
-                {fifoEvidence?.available && averageGuard?.available && averageGuard.removedLots?.length ? (
-                  <View style={styles.lotList}>
-                    <Text style={styles.lotTitle}>FIFO sale allocation</Text>
-                    {fifoEvidence.accountLedgers?.length > 1 ? (
-                      <Text style={styles.small}>Combined-account simulation only; each lot belongs to the indicated broker account.</Text>
-                    ) : null}
-                    {averageGuard.removedLots.map((lot, index) => (
-                      <View key={`${lot.brokerAccountKey}-${lot.brokerReference}-${index}`}>
-                        <Text style={styles.lotTitle}>{lot.normalizedDate || lot.date || "Date unavailable"}</Text>
-                        <Text style={styles.small}>{lot.brokerAccountKey} · {lot.brokerReference || "Reference unavailable"}</Text>
-                        <Info label="Available shares" value={String(lot.availableQuantity)} />
-                        <Info label="Shares to sell" value={String(lot.quantity)} />
-                        <Info label="Shares remaining in lot" value={String(lot.remainingQuantity)} />
-                        <Info label="Original execution price" value={`KES ${money(lot.originalUnitPrice)}`} />
-                        <Info label="Evidenced FIFO unit cost" value={`KES ${money(lot.unitCost)}`} />
-                        <Info label="Released lot cost" value={`KES ${money(lot.cost)}`} />
-                        {!lot.feesKnown ? <Text style={styles.small}>Purchase fees not evidenced in this lot; cost estimate excludes unknown fees.</Text> : null}
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
                 {!fifoEvidence?.available ? (
                   <Pressable
                     style={styles.reconciliationButton}
@@ -2334,8 +2311,28 @@ function TradeTicket({context}) {
                           )}`
                     }
                   />
-
-
+                  {averageCostMode && averageGuard.costBasisMethod === "FIFO" &&
+                    fifoEvidence?.available && averageGuard.removedLots?.length ? (
+                    <View style={styles.lotList}>
+                      <Text style={styles.lotTitle} accessibilityLabel="FIFO sale allocation">
+                        FIFO shares expected to be sold first
+                      </Text>
+                      {fifoEvidence.accountLedgers?.length > 1 ? (
+                        <Text style={styles.small}>Combined-account simulation only; each lot belongs to the indicated broker account.</Text>
+                      ) : null}
+                      {averageGuard.removedLots.map((lot, index) => (
+                        <Text key={`${lot.brokerAccountKey}-${lot.brokerReference}-${index}`} style={styles.small}>
+                          {lot.normalizedDate || lot.date || "Date unavailable"}{lot.brokerAccountKey ? ` · ${lot.brokerAccountKey}` : ""}
+                          {": Sell "}{lot.quantity} of {lot.availableQuantity} shares{" @ KES "}{money(lot.unitCost)}
+                          {Number(lot.originalUnitPrice) !== Number(lot.unitCost) ? ` (execution KES ${money(lot.originalUnitPrice)})` : ""}
+                          {"; "}{lot.remainingQuantity} remain{"; released KES "}{money(lot.cost)}.
+                        </Text>
+                      ))}
+                      {averageGuard.removedLots.some((lot) => !lot.feesKnown) ? (
+                        <Text style={styles.small}>Purchase fees are not evidenced for some lots; their cost estimates exclude unknown fees.</Text>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </>
               )}
 
@@ -3073,6 +3070,23 @@ function Info({ label, value, valueStyle }) {
       </Text>
     </View>
   );
+}
+
+// Keep authenticated numeric cash unchanged until the investor edits the scenario.
+function formatScenarioCash(value) {
+  const amount = Number(value || 0);
+  return Number.isFinite(amount) ? amount.toFixed(2) : "0.00";
+}
+
+function scenarioCashText(value) {
+  return typeof value === "string" ? value : formatScenarioCash(value);
+}
+
+function editScenarioCash(value, previous) {
+  const draft = String(value).replace(/[^0-9.]/g, "");
+  const normalized = draft.startsWith(".") ? "0" + draft : draft;
+  return /^\d*(?:\.\d{0,2})?$/.test(normalized) &&
+    Number.isFinite(Number(normalized || 0)) ? normalized : previous;
 }
 
 function money(value) {
