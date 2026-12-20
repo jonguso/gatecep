@@ -300,8 +300,19 @@ app.use((req, res, next) => {
       )
     );
 
+  // Narrow authenticated read allowance for local UAT.
+  const localBrokerHistoryReadAllowed =
+    localRealUatAuthorized() &&
+    req.method === "GET" &&
+    (
+      req.path === "/user-brokers" ||
+      req.path === "/transactions/history"
+    );
+
   const allowed =
-    dashboardReadAllowed || deployedUploadAllowed;
+    dashboardReadAllowed ||
+    deployedUploadAllowed ||
+    localBrokerHistoryReadAllowed;
 
   if (!allowed) {
     return res.status(503).json({
