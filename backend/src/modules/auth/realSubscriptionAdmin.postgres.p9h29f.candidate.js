@@ -296,6 +296,9 @@ export function createRealSubscriptionPostgresCandidate({
           before?.status === "ACTIVE" &&
           nextStatus === "ACTIVE";
 
+        const renewal =
+          expiryEdit && before.expiresAt <= now;
+
         if (
           !(
             (!before && nextStatus === "ACTIVE") ||
@@ -326,6 +329,7 @@ export function createRealSubscriptionPostgresCandidate({
             (
               startsAt > now ||
               (!expiryEdit && now - startsAt > 5000) ||
+              (renewal && startsAt !== now) ||
               expiresAt - startsAt > MAX_TEMPORARY_MS
             )
           ) {
@@ -335,7 +339,7 @@ export function createRealSubscriptionPostgresCandidate({
         if (
           before &&
           (
-            startsAt !== before.startsAt ||
+            startsAt !== (renewal ? now : before.startsAt) ||
             (!expiryEdit && expiresAt !== before.expiresAt) ||
             (expiryEdit && expiresAt === before.expiresAt)
           )
@@ -348,7 +352,7 @@ export function createRealSubscriptionPostgresCandidate({
           (
             before.authorizationSource !== SOURCE ||
             before.revokedAt != null ||
-            before.expiresAt <= now ||
+            before.startsAt > now ||
             expiresAt <= now
           )
         ) {
@@ -412,7 +416,8 @@ export function createRealSubscriptionPostgresCandidate({
                     version = $4,
                     revoked_at = $5,
                     updated_at = $6,
-                    expires_at = $8
+                    expires_at = $8,
+                    starts_at = $9
               WHERE user_id = $1
                 AND product_scope = $2
                 AND version = $7
@@ -425,7 +430,8 @@ export function createRealSubscriptionPostgresCandidate({
               revokedAt == null ? null : toDate(revokedAt),
               toDate(now),
               before.version,
-              toDate(expiresAt)
+              toDate(expiresAt),
+              toDate(startsAt)
             ]
           );
 

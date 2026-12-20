@@ -21,6 +21,14 @@ const ACTION_LABELS = {
   "update-expiry": "Change Expiry"
 };
 
+function subscriptionActionLabel(action, status) {
+  if (action === "update-expiry" && status === "EXPIRED") {
+    return "Renew Subscription";
+  }
+
+  return ACTION_LABELS[action];
+}
+
 function confirmChange(message) {
   if (
     typeof window !== "undefined" &&
@@ -152,7 +160,7 @@ export default function RealSubscriptionAdminEditor({
     const message = [
       "Investor: " + (entry.username || entry.id),
       "Current status: " + record.status,
-      "Action: " + ACTION_LABELS[action],
+      "Action: " + subscriptionActionLabel(action, record.status),
       ...(needsExpiry
         ? ["Requested expiry: " + expiresAt]
         : []),
@@ -205,7 +213,9 @@ export default function RealSubscriptionAdminEditor({
       ? ["activate"]
       : record?.status === "ACTIVE"
         ? ["suspend", "revoke", "update-expiry"]
-        : [];
+        : record?.status === "EXPIRED"
+          ? ["update-expiry"]
+          : [];
 
   const needsExpiry =
     action === "activate" ||
@@ -266,7 +276,7 @@ export default function RealSubscriptionAdminEditor({
                 style={styles.button}
               >
                 <Text style={styles.buttonText}>
-                  {ACTION_LABELS[value]}
+                  {subscriptionActionLabel(value, record.status)}
                 </Text>
               </Pressable>
             ))}
@@ -296,8 +306,9 @@ export default function RealSubscriptionAdminEditor({
                     style={styles.input}
                   />
                   <Text style={styles.detail}>
-                    Backend enforces the original
-                    30-day subscription limit.
+                    {record.status === "EXPIRED"
+                      ? "Renewal begins a new subscription period of up to 30 days."
+                      : "Backend enforces the original 30-day subscription limit."}
                   </Text>
                 </>
               ) : null}

@@ -65,10 +65,13 @@ export function validateAdminExpiryUpdate({
 
   if (
     startsAt > currentTime ||
-    previousExpiry <= currentTime
+    previousExpiry <= startsAt
   ) {
     deny("REAL_ADMIN_EXPIRY_TARGET_INELIGIBLE");
   }
+
+  const renewing = previousExpiry <= currentTime;
+  const periodStart = renewing ? currentTime : startsAt;
 
   if (nextExpiry === previousExpiry) {
     deny("REAL_ADMIN_EXPIRY_UNCHANGED");
@@ -79,15 +82,15 @@ export function validateAdminExpiryUpdate({
   }
 
   if (
-    nextExpiry <= startsAt ||
-    nextExpiry - startsAt >
+    nextExpiry <= periodStart ||
+    nextExpiry - periodStart >
       MAX_TEMPORARY_SUBSCRIPTION_MS
   ) {
     deny("REAL_ADMIN_EXPIRY_WINDOW_EXCEEDED");
   }
 
   return Object.freeze({
-    startsAt: entitlement.startsAt,
+    startsAt: renewing ? now : entitlement.startsAt,
     previousExpiresAt: entitlement.expiresAt,
     expiresAt,
     status: "ACTIVE"
