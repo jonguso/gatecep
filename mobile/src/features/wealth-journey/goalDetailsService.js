@@ -5,6 +5,13 @@ import {
 import {
   loadInvestorContext
 } from "../investor/investorContextStore";
+import {
+  persistentPracticeGoalsEnabled,
+  loadServerPracticeGoals,
+  openServerPracticeGoal,
+  saveServerPracticeGoal
+} from "./practiceGoalDetailsRuntime";
+import { assertPracticeGoalEditorContext } from "./practiceGoalJourney";
 
 
 
@@ -33,8 +40,21 @@ function goalName(value) {
   return clean(value);
 }
 
-export async function loadCanonicalGoalDetails({ goalId, name } = {}) {
+// A Practice-only projection for the mode-appropriate Wealth Journey UI.
+export async function loadCanonicalPracticeGoals() {
   const context = await loadInvestorContext();
+  if (context?.authority !== "SERVER_PRACTICE_OMS_CACHE") return null;
+  if (!persistentPracticeGoalsEnabled()) throw new Error("PRACTICE_GOAL_PERSISTENCE_HELD");
+  const goals = await loadServerPracticeGoals(context);
+  return { productScope: "PRACTICE", ownerId: context.ownerId, goalIntent: context.investorDNA?.goal, goals };
+}
+
+export async function loadCanonicalGoalDetails({ goalId, name, productScope, practiceOwnerId } = {}) {
+  const context = await loadInvestorContext();
+  assertPracticeGoalEditorContext(context, { productScope, practiceOwnerId, enabled: persistentPracticeGoalsEnabled() });
+  if (context?.authority === "SERVER_PRACTICE_OMS_CACHE" && persistentPracticeGoalsEnabled()) {
+    return openServerPracticeGoal(context, { goalId, name });
+  }
   const profile = context?.storedProfile || {};
   const nested =
     profile?.profile && typeof profile.profile === "object"
@@ -76,8 +96,26 @@ export async function saveCanonicalGoalDetails({
   goalId,
   name,
   targetAmount,
-  targetDate
+  targetDate,
+  editAuthority,
+  productScope,
+  practiceOwnerId
 } = {}) {
+  if ((productScope != null || practiceOwnerId != null) && editAuthority == null) {
+    const error = new Error("Reopen the Practice goal before saving.");
+    error.code = "PRACTICE_GOAL_SESSION_CHANGED";
+    throw error;
+  }
+  if (editAuthority != null) {
+    const context = await loadInvestorContext();
+    assertPracticeGoalEditorContext(context, { productScope, practiceOwnerId, enabled: persistentPracticeGoalsEnabled() });
+    if (context?.authority !== "SERVER_PRACTICE_OMS_CACHE" || !persistentPracticeGoalsEnabled()) {
+      const error = new Error("Your Practice session changed. Reopen the goal before saving.");
+      error.code = "PRACTICE_GOAL_SESSION_CHANGED";
+      throw error;
+    }
+    return saveServerPracticeGoal(context, editAuthority, { goalId, name, targetAmount, targetDate });
+  }
   const normalizedName = clean(name);
   const normalizedAmount = Number(targetAmount);
   const normalizedDate = clean(targetDate);

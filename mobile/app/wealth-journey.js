@@ -44,6 +44,16 @@ import {
   InvestorTopChromeHeader
 } from "../src/components/mobile/MobileUI";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
+import { persistentPracticeGoalsEnabled } from "../src/features/wealth-journey/practiceGoalDetailsRuntime";
+import { loadCanonicalPracticeGoals } from "../src/features/wealth-journey/goalDetailsService";
+import { verifyScopedPracticeSession } from "../src/features/investor/practiceScopedContextRuntime";
+import { createPracticeGoalJourneyReader, practiceGoalEditorParams } from "../src/features/wealth-journey/practiceGoalJourney";
+
+const loadPracticeJourney = createPracticeGoalJourneyReader({
+  verifySession: verifyScopedPracticeSession,
+  listGoals: loadCanonicalPracticeGoals,
+  enabled: persistentPracticeGoalsEnabled
+});
 
 /*
  * ============================================================
@@ -86,6 +96,9 @@ export default function WealthJourneyScreen() {
     setError
   ] = useState("");
 
+  const [practiceMode, setPracticeMode] = useState(false);
+  const [practicePlan, setPracticePlan] = useState(null);
+  const practiceIdentity = useRef(null);
   const journeyFocused = useRef(false);
   const journeyGeneration = useRef(0);
   const journeyExpiryTimer = useRef(null);
@@ -124,6 +137,8 @@ export default function WealthJourneyScreen() {
       journeyGeneration.current === generation;
 
     clearJourneyTimer();
+    practiceIdentity.current = null;
+    setPracticePlan(null);
     setResult(null);
     setError("");
     setLoading(true);
@@ -131,6 +146,20 @@ export default function WealthJourneyScreen() {
     try {
       const token = await getStoredAccessToken();
       if (!current()) return;
+
+      // Only the explicitly enabled local Practice route uses the new plan reader.
+      // The existing REAL grant and progress engine below are unchanged.
+      const isPractice = Boolean(token && readProductMode(token) === "PRACTICE" && persistentPracticeGoalsEnabled());
+      setPracticeMode(isPractice);
+      if (isPractice) {
+        const plan = await loadPracticeJourney({ token });
+        if (!current()) return;
+        await verifyScopedPracticeSession({ ownerId: plan.ownerId, token });
+        if (!current()) return;
+        practiceIdentity.current = { ownerId: plan.ownerId, token };
+        setPracticePlan(plan);
+        return;
+      }
 
       const grant = readRealGrant(token);
       const expiry = getRealGrantExpiry(token);
@@ -171,6 +200,8 @@ export default function WealthJourneyScreen() {
       if (!current()) return;
 
       clearJourneyTimer();
+      practiceIdentity.current = null;
+      setPracticePlan(null);
       setResult(null);
       setError(
         loadError?.message ||
@@ -192,6 +223,8 @@ export default function WealthJourneyScreen() {
         journeyFocused.current = false;
         ++journeyGeneration.current;
         clearJourneyTimer();
+        practiceIdentity.current = null;
+        setPracticePlan(null);
         setResult(null);
       };
     }, [loadJourney, clearJourneyTimer])
@@ -225,6 +258,73 @@ export default function WealthJourneyScreen() {
           Checking your goals, portfolio, behavior and Investor DNA.
         </Text>
       </View>
+    );
+  }
+
+  if (practiceMode) {
+    async function openGoal(goal) {
+      const generation = journeyGeneration.current;
+      const identity = practiceIdentity.current;
+      const current = () => journeyFocused.current && journeyGeneration.current === generation &&
+        practiceIdentity.current === identity;
+      try {
+        if (!identity || !practicePlan || !current()) return;
+        await verifyScopedPracticeSession(identity);
+        if (!current()) return;
+        router.push({ pathname: "/goal-details-edit", params: practiceGoalEditorParams(practicePlan, goal) });
+      } catch {
+        if (!current()) return;
+        practiceIdentity.current = null;
+        setPracticePlan(null);
+        setError("Your Practice session changed. Retry to reopen your saved goals.");
+      }
+    }
+    return (
+      <ScrollView style={styles.screen} contentContainerStyle={[styles.content,
+        av3cWidth >= 720 && { width: "100%", maxWidth: 960, alignSelf: "center" },
+        av3cWidth < 720 && { paddingHorizontal: 16, paddingBottom: 128 },
+        av3cWidth < 480 && { paddingHorizontal: 12 }]}>
+        <InvestorTopChromeHeader compact={av3cWidth < 720} testID="practice-wealth-journey-header">
+          <Text style={styles.eyebrow}>COACH G • PRACTICE</Text>
+          <Text style={styles.title}>Your Wealth Journey</Text>
+          <Text style={styles.subtitle}>Manage your saved Practice goals independently of your REAL investment plan.</Text>
+        </InvestorTopChromeHeader>
+        {error || !practicePlan ? (
+          <ErrorState error={error || "Saved Practice goals are unavailable."} onRetry={() => loadJourney()} />
+        ) : (
+          <>
+            <ContainedPanel title={`Your Goals (${practicePlan.goals.length})`} testID="practice-saved-goals">
+              {practicePlan.goals.length ? practicePlan.goals.map(goal => (
+                <View key={goal.id} style={styles.section}>
+                  <Text style={styles.sectionTitle}>{goal.name}</Text>
+                  <View style={styles.inlineMetrics}>
+                    <SmallMetric label="Target" value={`KES ${goal.targetAmount.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} />
+                    <SmallMetric label="Target Date" value={goal.targetDate} />
+                  </View>
+                  <Text style={styles.sectionText}>Saved Practice plan • progress projection not available here.</Text>
+                  <Pressable style={styles.goalDetailsButton} onPress={() => openGoal(goal)}>
+                    <Text style={styles.goalDetailsButtonText}>Update Goal Details</Text>
+                  </Pressable>
+                </View>
+              )) : (
+                <View style={styles.section}>
+                  <Text style={styles.sectionTitle}>{practicePlan.goalIntent || "Financial Goal"}</Text>
+                  <Text style={styles.sectionText}>Add a target amount and date to save your Practice plan.</Text>
+                  <Pressable style={styles.goalDetailsButton} onPress={() => openGoal(null)}>
+                    <Text style={styles.goalDetailsButtonText}>Add Required Goal Details</Text>
+                  </Pressable>
+                </View>
+              )}
+            </ContainedPanel>
+            <Pressable style={styles.refreshButton} onPress={() => loadJourney()}>
+              <Text style={styles.refreshText}>Refresh Goals</Text>
+            </Pressable>
+          </>
+        )}
+        <Pressable style={styles.homeButton} onPress={() => router.replace("/(tabs)/dashboard")}>
+          <Text style={styles.homeText}>Back to Practice Portfolio</Text>
+        </Pressable>
+      </ScrollView>
     );
   }
 

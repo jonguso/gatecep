@@ -4,6 +4,7 @@ import * as controller from "./investorDNA.controller.js";
 import { getPracticeState } from "../practice-state/practiceAccountState.controller.js";
 import { postPracticeFunding } from "../practice-state/practiceFunding.controller.js";
 import { getPracticeOms, postPracticeOmsCommand } from "../practice-state/practiceOms.controller.js";
+import { getPracticeGoals, postPracticeGoal } from "../investor-goals/practiceGoals.controller.js";
 import { authRequired } from "../../middleware/authRequired.js";
 import { requireRole } from "../../middleware/requireRole.js";
 
@@ -54,5 +55,9 @@ router.post("/:userId/practice-state/funding", postPracticeFunding);
 // Local Practice OMS, same authenticated owner and exact command authority.
 router.get("/:userId/practice-state/oms", getPracticeOms);
 router.post("/:userId/practice-state/oms/command", postPracticeOmsCommand);
+
+// Local opt-in Practice goal details; no REAL goal or portfolio mutation.
+router.get("/:userId/practice-goals", getPracticeGoals);
+router.post("/:userId/practice-goals", postPracticeGoal);
 
 export default router;

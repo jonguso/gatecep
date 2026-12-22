@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -25,15 +25,31 @@ export default function GoalDetailsEditScreen() {
     ? params.goalName[0]
     : params?.goalName;
 
+  const productScope = params?.productScope;
+  const practiceOwnerId = params?.practiceOwnerId;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [loadedGoal, setLoadedGoal] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [loadedRequestKey, setLoadedRequestKey] = useState(null);
+  const requestKey = JSON.stringify([goalId ?? null, goalName ?? null, productScope ?? null, practiceOwnerId ?? null]);
   const [name, setName] = useState(goalName || "Financial Goal");
   const [targetAmount, setTargetAmount] = useState("");
   const [targetDate, setTargetDate] = useState("");
 
   useEffect(() => {
-    loadCanonicalGoalDetails({ goalId, name: goalName })
+    let cancelled = false;
+    setLoading(true);
+    setLoadedGoal(null);
+    setLoadedRequestKey(null);
+    setLoadError("");
+    loadCanonicalGoalDetails({ goalId, name: goalName, productScope, practiceOwnerId })
       .then((goal) => {
+        if (cancelled) return;
+        setLoadedGoal(goal);
+        setLoadedRequestKey(requestKey);
         setName(goal?.name || goalName || "Financial Goal");
         setTargetAmount(
           goal?.targetAmount === null || goal?.targetAmount === undefined
@@ -43,24 +59,35 @@ export default function GoalDetailsEditScreen() {
         setTargetDate(goal?.targetDate || "");
       })
       .catch((error) => {
-        Alert.alert("Goal Details", error?.message || "Unable to load the goal.");
+        if (!cancelled) setLoadError(error?.message || "Unable to load the goal.");
       })
-      .finally(() => setLoading(false));
-  }, [goalId, goalName]);
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [requestKey, reloadKey]);
 
   async function save() {
+    if (savingRef.current || !loadedGoal || loadError || loadedRequestKey !== requestKey) return;
+    savingRef.current = true;
     try {
       setSaving(true);
       await saveCanonicalGoalDetails({
-        goalId,
+        goalId: loadedGoal.productScope === "PRACTICE" ? loadedGoal.id : goalId,
         name,
         targetAmount,
-        targetDate
+        targetDate,
+        editAuthority: loadedGoal.editAuthority,
+        productScope,
+        practiceOwnerId
       });
       router.replace("/wealth-journey");
     } catch (error) {
-      Alert.alert("Goal Details", error?.message || "Unable to save goal details.");
+      const message = error?.message || "Unable to save goal details.";
+      if (loadedGoal.productScope === "PRACTICE" && error?.code !== "PRACTICE_GOAL_INPUT_INVALID") {
+        setLoadError(message);
+      }
+      Alert.alert("Goal Details", message);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -125,14 +152,24 @@ export default function GoalDetailsEditScreen() {
           <View style={styles.notice}>
             <Text style={styles.noticeTitle}>Planning evidence only</Text>
             <Text style={styles.noticeText}>
-              Coach G will calculate progress from your canonical REAL net worth.
-              Practice Portfolio values are never used.
+              {(loadedGoal?.productScope === "PRACTICE" || productScope === "PRACTICE")
+                ? "Your Practice goal details are saved separately from REAL goals. Saving does not change portfolio cash, holdings or orders."
+                : "Coach G will calculate progress from your canonical REAL net worth. Practice Portfolio values are never used."}
             </Text>
           </View>
 
+          {loadError ? (
+            <View style={styles.notice}>
+              <Text style={styles.noticeText}>{loadError}</Text>
+              <Pressable style={styles.secondary} disabled={saving} onPress={() => setReloadKey((value) => value + 1)}>
+                <Text style={styles.secondaryText}>Reload Goal Details</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           <Pressable
-            disabled={saving}
-            style={[styles.primary, saving && styles.disabled]}
+            disabled={saving || !loadedGoal || Boolean(loadError) || loadedRequestKey !== requestKey}
+            style={[styles.primary, (saving || !loadedGoal || Boolean(loadError) || loadedRequestKey !== requestKey) && styles.disabled]}
             onPress={save}
           >
             {saving ? (
