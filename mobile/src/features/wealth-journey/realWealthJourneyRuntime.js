@@ -1,10 +1,18 @@
+import { readRealGoalMode, captureRealGoalSession, rejectRealGoalSession } from "./realGoalDetailsRuntime";
 import { buildCurrentInvestorWealthJourney } from "./wealthJourneySessionAdapter";
 import { reconcileWealthJourneyRuntimeResult } from "./wealthJourneyRuntimeReconciliation";
 import { loadActivatedWealthJourneyContext } from "./realWealthActivationAdapter";
 
 export async function loadRealCurrentInvestorWealthJourney() {
+  const mode = await readRealGoalMode();
+  const session = mode === "REAL" ? await captureRealGoalSession() : null;
+  const verify = async () => {
+    if (session) await captureRealGoalSession(session);
+    else if (await readRealGoalMode() === "REAL") rejectRealGoalSession();
+  };
   const activation =
     await loadActivatedWealthJourneyContext();
+  await verify();
 
   if (!activation?.active) {
     return {
@@ -62,6 +70,7 @@ export async function loadRealCurrentInvestorWealthJourney() {
       seedContext: activation.advisorInput
     });
 
+  await verify();
   return reconcileWealthJourneyRuntimeResult(raw);
 }
 

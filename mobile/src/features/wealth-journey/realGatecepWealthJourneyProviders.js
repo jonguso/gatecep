@@ -1,3 +1,4 @@
+import { readRealGoalMode, loadRealGoalsForProvider } from "./realGoalDetailsRuntime";
 import {
   loadInvestorContext
 } from "../investor/investorContextStore";
@@ -842,7 +843,8 @@ export function registerRealGatecepWealthJourneyProviders({
     INVESTOR_WEALTH_CONTEXT_DOMAINS
       .GOALS,
     "loadInvestorContext.goal",
-    async () => {
+    async ({ seedContext } = {}) => {
+      if (await readRealGoalMode() === "REAL") return loadRealGoalsForProvider(seedContext);
       const context =
         await loadCachedInvestorContext();
 

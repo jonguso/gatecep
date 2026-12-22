@@ -1,4 +1,6 @@
 import { loadInvestorContext } from "../investor/investorContextStore";
+import { readRealGoalMode, captureRealGoalSession, loadServerRealGoals,
+  bindCanonicalRealGoals, rejectRealGoalSession } from "./realGoalDetailsRuntime";
 import { loadUnifiedPortfolio } from "../../portfolio/unifiedPortfolioApi";
 import { buildSyncStatus } from "../../portfolio/syncStatus";
 
@@ -293,23 +295,29 @@ export function buildPracticeSandbox(investorContext = {}) {
 export async function buildCanonicalRealWealthContext({
   broker = "ALL"
 } = {}) {
+  const mode = await readRealGoalMode();
+  const realSession = mode === "REAL" ? await captureRealGoalSession() : null;
   const [
     investorContext,
     unifiedPortfolio,
     syncStatus,
-    canonicalRealCash
+    canonicalRealCash,
+    serverGoals
   ] =
     await Promise.all([
       loadInvestorContext(),
       loadUnifiedPortfolio({ broker }),
       buildSyncStatus(),
-      loadCanonicalRealAvailableCash()
+      loadCanonicalRealAvailableCash(),
+      realSession ? loadServerRealGoals(realSession) : Promise.resolve(null)
     ]);
 
   const identity = buildInitialInvestorIdentity(investorContext);
   const contributionBehavior =
     extractCanonicalContributionBehavior(investorContext);
-  const trackableGoals = extractCanonicalTrackableGoals(investorContext);
+  const trackableGoals = realSession
+    ? serverGoals.map(goal => ({ ...normalizeTrackableGoal(goal), source: "SERVER_REAL_GOALS" }))
+    : extractCanonicalTrackableGoals(investorContext);
   const practice = buildPracticeSandbox(investorContext);
   const realSources = adaptUnifiedPortfolioToSources(unifiedPortfolio);
 
@@ -345,10 +353,10 @@ export async function buildCanonicalRealWealthContext({
   const activation = classifyWealthActivation(catalog);
   const defaultSourceId = determineDefaultPortfolioSource(catalog);
 
-  return {
-    generatedAt: new Date().toISOString(),
+  if (realSession) await captureRealGoalSession(realSession);
+  else if (await readRealGoalMode() === "REAL") rejectRealGoalSession();
 
-    investor: {
+  const investor = {
       firstName: investorContext?.identity?.firstName || null,
       lastName: investorContext?.identity?.lastName || null,
       investorDNA: identity?.investorDNA || {},
@@ -356,7 +364,11 @@ export async function buildCanonicalRealWealthContext({
       goals: trackableGoals,
       investorType: identity?.investorType || null,
       riskProfile: identity?.riskProfile || null
-    },
+  };
+  if (realSession) bindCanonicalRealGoals(investor, realSession, trackableGoals);
+  return {
+    generatedAt: new Date().toISOString(),
+    investor,
 
     contributionBehavior,
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -11,12 +11,14 @@ import {
   TextInput,
   View
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import {
   loadCanonicalGoalDetails,
   saveCanonicalGoalDetails
 } from "../src/features/wealth-journey/goalDetailsService";
+
+import { verifyRealGoalEditAuthority } from "../src/features/wealth-journey/realGoalDetailsRuntime";
 
 export default function GoalDetailsEditScreen() {
   const params = useLocalSearchParams();
@@ -33,6 +35,7 @@ export default function GoalDetailsEditScreen() {
   const [loadedGoal, setLoadedGoal] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const boundRealRequest = useRef(null);
   const [loadedRequestKey, setLoadedRequestKey] = useState(null);
   const requestKey = JSON.stringify([goalId ?? null, goalName ?? null, productScope ?? null, practiceOwnerId ?? null]);
   const [name, setName] = useState(goalName || "Financial Goal");
@@ -45,9 +48,14 @@ export default function GoalDetailsEditScreen() {
     setLoadedGoal(null);
     setLoadedRequestKey(null);
     setLoadError("");
-    loadCanonicalGoalDetails({ goalId, name: goalName, productScope, practiceOwnerId })
+    // Once a REAL editor is opened, retries for this route cannot switch products.
+    const load = boundRealRequest.current === requestKey
+      ? loadCanonicalGoalDetails({ goalId, name: goalName, productScope: "REAL", practiceOwnerId })
+      : loadCanonicalGoalDetails({ goalId, name: goalName, productScope, practiceOwnerId });
+    load
       .then((goal) => {
         if (cancelled) return;
+        if (goal?.productScope === "REAL") boundRealRequest.current = requestKey;
         setLoadedGoal(goal);
         setLoadedRequestKey(requestKey);
         setName(goal?.name || goalName || "Financial Goal");
@@ -65,13 +73,30 @@ export default function GoalDetailsEditScreen() {
     return () => { cancelled = true; };
   }, [requestKey, reloadKey]);
 
+  useFocusEffect(useCallback(() => {
+    if (loadedGoal?.productScope !== "REAL") return;
+    let active = true;
+    const invalidate = () => {
+      if (!active) return;
+      setLoadedGoal(null);
+      setLoadedRequestKey(null);
+      setTargetAmount("");
+      setTargetDate("");
+      setName(goalName || "Financial Goal");
+      setLoadError("Your REAL session expired or changed. Log in to REAL and reload the goal.");
+    };
+    const timer = setTimeout(invalidate, Math.max(0, loadedGoal.grantExpiresAt - Date.now()));
+    verifyRealGoalEditAuthority(loadedGoal.editAuthority).catch(invalidate);
+    return () => { active = false; clearTimeout(timer); };
+  }, [loadedGoal, goalName]));
+
   async function save() {
     if (savingRef.current || !loadedGoal || loadError || loadedRequestKey !== requestKey) return;
     savingRef.current = true;
     try {
       setSaving(true);
       await saveCanonicalGoalDetails({
-        goalId: loadedGoal.productScope === "PRACTICE" ? loadedGoal.id : goalId,
+        goalId: ["PRACTICE", "REAL"].includes(loadedGoal.productScope) ? loadedGoal.id : goalId,
         name,
         targetAmount,
         targetDate,
@@ -82,7 +107,8 @@ export default function GoalDetailsEditScreen() {
       router.replace("/wealth-journey");
     } catch (error) {
       const message = error?.message || "Unable to save goal details.";
-      if (loadedGoal.productScope === "PRACTICE" && error?.code !== "PRACTICE_GOAL_INPUT_INVALID") {
+      if (["PRACTICE", "REAL"].includes(loadedGoal.productScope) &&
+          error?.code !== loadedGoal.productScope + "_GOAL_INPUT_INVALID") {
         setLoadError(message);
       }
       Alert.alert("Goal Details", message);

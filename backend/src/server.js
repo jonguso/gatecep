@@ -33,6 +33,7 @@ import { getRedisClient } from "./cache/redisClient.js";
 import usersRoutes from "./modules/users/users.routes.js";
 import adminRoutes from "./modules/admin/admin.routes.js";
 import investorDNARoutes from "./modules/investor-dna/investorDNA.routes.js";
+import { getRealGoals, postRealGoal } from "./modules/investor-goals/realGoals.controller.js";
 import portfolioRoutes from "./modules/portfolio/portfolio.routes.js";
 import cashRoutes from "./modules/cash/cash.routes.js";
 import brokerLinksRoutes from "./modules/broker-links/brokerLinks.routes.js";
@@ -309,10 +310,19 @@ app.use((req, res, next) => {
       req.path === "/transactions/history"
     );
 
+  // Local UAT ONLY: exact goal details, not portfolio writes or deployed activation.
+  const localRealGoalsAllowed =
+    localRealUatAuthorized() &&
+    process.env.REAL_DEPLOYED_UAT_ENABLED === "false" &&
+    process.env.REAL_LOCAL_GOALS_ENABLED === "true" &&
+    req.path === "/real-goals" &&
+    (req.method === "GET" || req.method === "POST");
+
   const allowed =
     dashboardReadAllowed ||
     deployedUploadAllowed ||
-    localBrokerHistoryReadAllowed;
+    localBrokerHistoryReadAllowed ||
+    localRealGoalsAllowed;
 
   if (!allowed) {
     return res.status(503).json({
@@ -353,6 +363,9 @@ app.use("/portfolio-health", portfolioHealthRoutes);
 app.use("/diagnostics", diagnosticsRoutes);
 app.use("/investor-profile", investorProfileRoutes);
 app.use("/investor-dna", investorDNARoutes);
+// These exact routes are after the global authenticated REAL grant boundary.
+app.get("/real-goals", getRealGoals);
+app.post("/real-goals", postRealGoal);
 app.use("/user-profile", userProfileRoutes);
 app.use("/verified-news", verifiedNewsRoutes);
 app.use("/fundamental-evidence", fundamentalEvidenceRoutes);

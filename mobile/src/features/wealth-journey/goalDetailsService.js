@@ -12,6 +12,10 @@ import {
   saveServerPracticeGoal
 } from "./practiceGoalDetailsRuntime";
 import { assertPracticeGoalEditorContext } from "./practiceGoalJourney";
+import {
+  readRealGoalMode, captureRealGoalSession, openServerRealGoal, saveServerRealGoal,
+  isRealGoalEditAuthority, rejectRealGoalSession
+} from "./realGoalDetailsRuntime";
 
 
 
@@ -50,7 +54,16 @@ export async function loadCanonicalPracticeGoals() {
 }
 
 export async function loadCanonicalGoalDetails({ goalId, name, productScope, practiceOwnerId } = {}) {
+  const mode = await readRealGoalMode();
+  if (mode === "REAL" || productScope === "REAL") {
+    if (mode !== "REAL" || (productScope != null && productScope !== "REAL") || practiceOwnerId != null) {
+      rejectRealGoalSession();
+    }
+    const session = await captureRealGoalSession();
+    return openServerRealGoal({ goalId, name }, session);
+  }
   const context = await loadInvestorContext();
+  if (await readRealGoalMode() === "REAL") rejectRealGoalSession();
   assertPracticeGoalEditorContext(context, { productScope, practiceOwnerId, enabled: persistentPracticeGoalsEnabled() });
   if (context?.authority === "SERVER_PRACTICE_OMS_CACHE" && persistentPracticeGoalsEnabled()) {
     return openServerPracticeGoal(context, { goalId, name });
@@ -101,6 +114,14 @@ export async function saveCanonicalGoalDetails({
   productScope,
   practiceOwnerId
 } = {}) {
+  const mode = await readRealGoalMode();
+  if (mode === "REAL" || productScope === "REAL" || isRealGoalEditAuthority(editAuthority)) {
+    if (mode !== "REAL" || !isRealGoalEditAuthority(editAuthority) ||
+        (productScope != null && productScope !== "REAL") || practiceOwnerId != null) {
+      rejectRealGoalSession();
+    }
+    return saveServerRealGoal(editAuthority, { goalId, name, targetAmount, targetDate });
+  }
   if ((productScope != null || practiceOwnerId != null) && editAuthority == null) {
     const error = new Error("Reopen the Practice goal before saving.");
     error.code = "PRACTICE_GOAL_SESSION_CHANGED";
@@ -195,6 +216,7 @@ export async function saveCanonicalGoalDetails({
 
   delete updatedProfile.profile;
 
+  if (await readRealGoalMode() === "REAL") rejectRealGoalSession();
   await userSetItem("investorProfile", JSON.stringify(updatedProfile));
 
 
