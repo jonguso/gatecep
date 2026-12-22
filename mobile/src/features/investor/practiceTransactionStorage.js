@@ -1,3 +1,4 @@
+import { assertLegacyPracticeWriteAllowed } from "./practiceLegacyWriterBoundary";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import {
@@ -43,11 +44,15 @@ export function withPracticeTransactionStorage(
         readExactKey: key =>
           AsyncStorage.getItem(key),
 
-        writeExactKey: (key, value) =>
-          AsyncStorage.setItem(key, value),
+        writeExactKey: (key, value) => {
+          assertLegacyPracticeWriteAllowed(key);
+          return AsyncStorage.setItem(key, value);
+          },
 
-        removeExactKey: key =>
-          AsyncStorage.removeItem(key)
+        removeExactKey: key => {
+          assertLegacyPracticeWriteAllowed(key);
+          return AsyncStorage.removeItem(key);
+          }
       });
 
       function assertActive(key) {

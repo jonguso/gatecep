@@ -103,6 +103,11 @@ export async function saveCanonicalGoalDetails({
   }
 
   const context = await loadInvestorContext();
+  // The Practice projection deliberately excludes unclassified shared goals.
+  // Never write that projection back over the original shared profile.
+  if (context?.authority === "SERVER_PRACTICE_OMS_CACHE") {
+    throw new Error("PRACTICE_GOAL_PERSISTENCE_HELD");
+  }
   const storedProfile = context?.storedProfile || {};
   const nested =
     storedProfile?.profile && typeof storedProfile.profile === "object"

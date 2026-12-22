@@ -1,4 +1,5 @@
 import { calculateGoalRequiredTrajectory } from "./goalProgressIntelligenceEngine.js";
+import { getScenarioInputIssue, getTrajectoryIssue } from "./goalScenarioValidityPolicy.js";
 
 const finite = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 const round = (value, digits = 2) => Number(finite(value).toFixed(digits));
@@ -46,6 +47,14 @@ export function buildGoalDiversificationScenario({
   sectors = [],
   asOfDate = new Date().toISOString().slice(0, 10)
 } = {}) {
+  const issue = getScenarioInputIssue({
+    currentValue, targetAmount, targetDate, monthlyContribution,
+    annualReturnPercentage, defensiveTargetPercentage, asOfDate
+  });
+  if (issue) {
+    return { valid: false, reason: "INVALID_SCENARIO_INPUTS", message: issue, safeguards: advisorySafeguards() };
+  }
+
   const position = { currentGoalValue: Math.max(0, finite(currentValue)) };
   const trajectory = calculateGoalRequiredTrajectory({
     goal: { targetAmount: finite(targetAmount), targetDate },
@@ -57,6 +66,11 @@ export function buildGoalDiversificationScenario({
 
   if (!trajectory.valid) {
     return { valid: false, reason: trajectory.reason, safeguards: advisorySafeguards() };
+  }
+
+  const trajectoryIssue = getTrajectoryIssue(trajectory);
+  if (trajectoryIssue) {
+    return { valid: false, reason: "INVALID_SCENARIO_PROJECTION", message: trajectoryIssue, safeguards: advisorySafeguards() };
   }
 
   const contributionTotal = round(trajectory.monthlyContribution * trajectory.monthsRemaining);

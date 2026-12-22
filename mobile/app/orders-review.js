@@ -1,3 +1,4 @@
+import { persistentPracticeOmsEnabled } from "../src/services/trade/practiceOmsFrontendAdapter";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -397,9 +398,48 @@ export default function OrdersReview() {
     reviewOrders
   ]);
 
+  const persistentSelection = !isRealExecution && persistentPracticeOmsEnabled();
+  const preparedPracticeOrders = (execution?.orders || []).filter(
+    order => order.status === ORDER_STATUS.QUEUED && order.practiceHandoffConfirmed !== true
+  );
+  const confirmedPracticeOrders = (execution?.orders || []).filter(
+    order => (order.status === ORDER_STATUS.QUEUED && order.practiceHandoffConfirmed === true) ||
+      ["ROUTED", "BROKER_SELECTED", "BROKER_RECEIVED", "PARTIAL_FILL"].includes(order.status)
+  );
   const handoffDisabled =
     reviewOrders.length === 0 ||
     (isRealExecution && !realHandoffEligibility.ready);
+
+  // A server-side funding rejection may follow an earlier browser preflight
+  // if another device changed the account. Keep the original funds action.
+  async function showPersistentPracticeAcceptanceError(error, candidates) {
+    let required = Number(error?.preflight?.additionalCashRequired || error?.additionalCashRequired || 0);
+    if (error?.code === "INSUFFICIENT_PRACTICE_CASH" || required > 0) {
+      if (!(required > 0)) {
+        try {
+          const analysis = await analyzeCanonicalPracticeExecutionFunding(candidates);
+          required = Number(analysis?.additionalCashRequired || 0);
+        } catch {
+          // Explanation only; server rejection remains authoritative.
+        }
+      }
+      setPracticeFundingFeedback({
+        title: "Practice Funds Required",
+        message: required > 0
+          ? `Add KES ${money(required)} to Practice Funds. The unconfirmed order selection has not been submitted.`
+          : "Current Practice cash cannot fund the selected orders. Open Practice Funds and retry after refreshing Orders Review.",
+        required,
+        showFunds: true
+      });
+      return;
+    }
+    setPracticeFundingFeedback({
+      title: "Practice Order Preparation or Handoff Paused",
+      message: "No new confirmation is assumed. Refresh Orders Review to verify the persisted state. " +
+        (error?.code || ""),
+      required: 0
+    });
+  }
 
   async function updateOrder(order, patch) {
     const updated = await updateExecutionOrder(order.id, patch);
@@ -531,8 +571,16 @@ export default function OrdersReview() {
      * REAL retains its existing broker-eligibility path.
      */
     if (!isRealExecution) {
+      if (persistentSelection && confirmedPracticeOrders.length > 0) {
+        setPracticeFundingFeedback({
+          title: "Practice Execution In Progress",
+          message: "Resume the already confirmed orders before preparing another group.",
+          required: 0
+        });
+        return;
+      }
       const prospectiveOrders = [
-        ...queuedOrders,
+        ...(persistentSelection ? preparedPracticeOrders : queuedOrders),
         order
       ];
 
@@ -629,6 +677,16 @@ export default function OrdersReview() {
       }
     }
 
+    if (persistentSelection) {
+      try {
+        const updated = await queueSingleOrder(order.id, execution);
+        setExecution(updated);
+        await refreshBrokerEligibility(updated);
+      } catch (error) {
+        await showPersistentPracticeAcceptanceError(error, [...preparedPracticeOrders, order]);
+      }
+      return;
+    }
     const updated =
       await queueSingleOrder(order.id);
 
@@ -652,6 +710,10 @@ export default function OrdersReview() {
    */
   async function executeConfirmedHandoff() {
     const performConfirmedHandoff = async () => {
+    if (persistentSelection && (!preparedPracticeOrders.length || confirmedPracticeOrders.length)) {
+      return;
+    }
+    const handoffCandidates = persistentSelection ? preparedPracticeOrders : reviewOrders;
     /*
      * PC-031B4M7C5D7F3
      *
@@ -668,7 +730,7 @@ export default function OrdersReview() {
       try {
         const funding =
           await preflightCanonicalPracticeExecutionOrders(
-            reviewOrders
+            handoffCandidates
           );
 
         if (
@@ -685,8 +747,8 @@ export default function OrdersReview() {
           showPracticeExecutionFeedback(
             "Practice Funds Required",
             required > 0
-              ? `Add KES ${money(required)} to Practice Funds before submitting this basket. No Practice order has been queued, routed, or filled.`
-              : "This Practice basket cannot be funded from the current Practice cash balance. No Practice order has been queued, routed, or filled.",
+              ? `Add KES ${money(required)} to Practice Funds before submitting this basket. No additional Practice order has been confirmed, routed, or filled.`
+              : "This Practice basket cannot be funded from the current Practice cash balance. No additional Practice order has been confirmed, routed, or filled.",
             [
               { text: "Cancel", style: "cancel" },
               {
@@ -716,8 +778,8 @@ export default function OrdersReview() {
           showPracticeExecutionFeedback(
             "Practice Funds Required",
             required > 0
-              ? `Add KES ${money(required)} to Practice Funds before submitting this basket. No Practice order has been queued, routed, or filled.`
-              : "This Practice basket cannot be funded from the current Practice cash balance. No Practice order has been queued, routed, or filled.",
+              ? `Add KES ${money(required)} to Practice Funds before submitting this basket. No additional Practice order has been confirmed, routed, or filled.`
+              : "This Practice basket cannot be funded from the current Practice cash balance. No additional Practice order has been confirmed, routed, or filled.",
             [
               { text: "Cancel", style: "cancel" },
               {
@@ -736,15 +798,21 @@ export default function OrdersReview() {
         showPracticeExecutionFeedback(
           "Practice Funding Check Unavailable",
           error?.message ||
-            "GateCEP could not verify Practice funding. No Practice order has been queued, routed, or filled."
+            "GateCEP could not verify Practice funding. No additional Practice order has been confirmed, routed, or filled."
         );
 
         return;
       }
     }
 
-    const updated =
-      await queueExecutionOrders();
+    let updated;
+    try {
+      updated = await queueExecutionOrders(execution);
+    } catch (error) {
+      if (!persistentSelection) throw error;
+      await showPersistentPracticeAcceptanceError(error, handoffCandidates);
+      return;
+    }
 
     setExecution(updated);
 
@@ -764,7 +832,7 @@ export default function OrdersReview() {
      */
     try {
       const result =
-        await runPracticeExecutionOrchestrator();
+        await runPracticeExecutionOrchestrator(updated?.id);
 
       if (result?.execution) {
         setExecution(result.execution);
@@ -873,7 +941,7 @@ export default function OrdersReview() {
     if (
       isRealExecution ||
       (
-        queuedOrders.length === 0 &&
+        (persistentSelection ? confirmedPracticeOrders.length === 0 : queuedOrders.length === 0) &&
         resumablePracticeOrders.length === 0
       )
     ) {
@@ -882,7 +950,7 @@ export default function OrdersReview() {
 
     try {
       const result =
-        await runPracticeExecutionOrchestrator();
+        await runPracticeExecutionOrchestrator(execution?.id);
 
       if (result?.execution) {
         setExecution(result.execution);
@@ -1253,7 +1321,35 @@ export default function OrdersReview() {
       )}
       </ContainedPanel>
 
-      {isRealExecution ? (
+      {persistentSelection ? (
+        <Pressable
+          style={[
+            styles.primary,
+            (practiceExecutionBusy || (!preparedPracticeOrders.length && !confirmedPracticeOrders.length)) &&
+              styles.disabledButton
+          ]}
+          disabled={practiceExecutionBusy || (!preparedPracticeOrders.length && !confirmedPracticeOrders.length)}
+          onPress={() => {
+            if (practiceExecutionBusy) return;
+            if (confirmedPracticeOrders.length > 0) {
+              return continueQueuedPracticeExecution();
+            }
+            if (!preparedPracticeOrders.length) return;
+            if (globalThis.confirm?.(
+              "Confirm Handoff for " + preparedPracticeOrders.length +
+              " prepared Practice order(s)? Only these simulated orders will be submitted to GDB. Unprepared orders remain in Review."
+            ) === true) return executeConfirmedHandoff();
+          }}
+        >
+          <Text style={styles.primaryText}>
+            {confirmedPracticeOrders.length > 0
+              ? "Resume Confirmed Practice Execution"
+              : preparedPracticeOrders.length > 0
+                ? `Continue to Order Handoff (${preparedPracticeOrders.length} prepared)`
+                : "Prepare Orders to Continue to Handoff"}
+          </Text>
+        </Pressable>
+      ) : isRealExecution ? (
         reviewOrders.length > 0 ? (
           <Pressable
             style={[

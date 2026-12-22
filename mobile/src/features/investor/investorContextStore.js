@@ -1,3 +1,4 @@
+import { loadScopedPracticeContextIfEnabled } from "./practiceScopedContextRuntime";
 import {
   userGetItem,
   userSetItem
@@ -20,6 +21,9 @@ function parseStoredValue(value) {
 }
 
 export async function loadInvestorContext() {
+  const scoped = await loadScopedPracticeContextIfEnabled();
+  if (scoped !== null) return scoped;
+  // The established legacy/funding-only and REAL branches remain unchanged.
   const [
     profileRaw,
     dnaRaw,

@@ -1,3 +1,4 @@
+import { holdLegacyPracticeOmsWriter } from "./practiceOmsFrontendAdapter";
 
 import {
   withPracticePortfolioTransaction
@@ -921,6 +922,7 @@ export async function settlePracticeExecutionOrder({
   order,
   trade = {}
 } = {}) {
+  holdLegacyPracticeOmsWriter();
   if (!order?.id) {
     const error = new Error(
       "PRACTICE_EXECUTION_ORDER_REQUIRED"

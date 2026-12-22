@@ -1,3 +1,4 @@
+import { persistentPracticeOmsEnabled } from "../src/services/trade/practiceOmsFrontendAdapter";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert,
@@ -1029,6 +1030,10 @@ function TradeTicket({context}) {
         findCurrentPracticeExecutionOrder();
 
       if (executionOrder) {
+        if (persistentPracticeOmsEnabled()) {
+          router.push("/orders-review");
+          return;
+        }
         /*
          * PC-031B4M7C4
          *
@@ -1306,6 +1311,10 @@ function TradeTicket({context}) {
   }
 
   async function runBasketExecution(pendingOrders) {
+    if (persistentPracticeOmsEnabled()) {
+      router.push("/orders-review");
+      return;
+    }
     try {
       await requireSession("PRACTICE");
       if (isRealExecution(activeExecution)) {

@@ -68,14 +68,14 @@ export function generateWealthBlueprint(dna = {}) {
   };
 }
 
-export async function createInvestorDNA(userId, payload = {}) {
+export function buildInvestorDNARecord(payload = {}) {
   const input = validateDNAInput(payload);
   const riskScore = calculateRiskScore(input);
   const riskProfile = mapRiskProfile(riskScore);
   const confidenceScore = calculateConfidence(input);
   const type = investorType(input.goal, riskProfile);
 
-  const dna = await saveInvestorDNA(userId, {
+  return {
     ...input,
     version: "1.0.0",
     riskScore,
@@ -83,7 +83,11 @@ export async function createInvestorDNA(userId, payload = {}) {
     confidenceScore,
     investorType: type,
     recommendedStrategy: `${riskProfile} ${type}`
-  });
+  };
+}
+
+export async function createInvestorDNA(userId, payload = {}) {
+  const dna = await saveInvestorDNA(userId, buildInvestorDNARecord(payload));
 
   return {
     dna,

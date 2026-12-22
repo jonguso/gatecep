@@ -38,10 +38,9 @@ export default function GoalScenarioPlanner() {
         targetDate: goalSummary?.targetDate || priority?.goal?.targetDate,
         monthlyContribution: trajectory?.monthlyContribution ?? priority?.contributionBehavior?.monthlyContribution ?? 0
       };
-      if (!resolvedGoal.targetAmount || !resolvedGoal.targetDate) throw new Error("A target amount and target date are required before simulation.");
       setGoal(resolvedGoal);
-      setTargetAmount(String(resolvedGoal.targetAmount));
-      setTargetDate(String(resolvedGoal.targetDate));
+      setTargetAmount(String(resolvedGoal.targetAmount ?? ""));
+      setTargetDate(String(resolvedGoal.targetDate ?? ""));
       setMonthlyContribution(String(resolvedGoal.monthlyContribution || 0));
       setPortfolio(realPortfolio);
       setSectorTargets({});
@@ -66,7 +65,10 @@ export default function GoalScenarioPlanner() {
     sectors: sectorRows.map((row) => ({ ...row, targetPercentage: sectorTargets[row.sector] }))
   }), [portfolio, targetAmount, targetDate, monthlyContribution, annualReturn, defensiveTarget, sectorRows, sectorTargets]);
 
+  const canContinue = !loading && !error && scenario?.valid === true;
+
   function continueToRecommendations() {
+    if (!canContinue) return;
     router.push({
       pathname: "/goal-recovery-choice",
       params: {
@@ -102,7 +104,7 @@ export default function GoalScenarioPlanner() {
         <Text style={styles.subtitle}>Change the assumptions and see the impact. Your REAL portfolio, goal, Investor DNA, and contributions will not be changed.</Text>
       </InvestorTopChromeHeader>
 
-      {error ? <View style={styles.warning}><Text style={styles.warningTitle}>Scenario unavailable</Text><Text style={styles.body}>{error}</Text></View> : null}
+      {!canContinue ? <View style={styles.warning}><Text style={styles.warningTitle}>Scenario unavailable</Text><Text style={styles.body}>{error || scenario?.message || "Provide valid goal assumptions and a portfolio value before continuing."}</Text></View> : null}
 
       <View style={[styles.card, viewportWidth < 480 && styles.av3ahCardNarrow]}>
         <Text style={styles.cardTitle}>{goal?.name || "Goal assumptions"}</Text>
@@ -120,7 +122,7 @@ export default function GoalScenarioPlanner() {
         </View>
       </View>
 
-      {scenario.valid ? <>
+      {canContinue ? <>
         <View style={[styles.card, viewportWidth < 480 && styles.av3ahCardNarrow]}>
           <Text style={styles.cardTitle}>Goal impact</Text>
           <View style={[styles.metrics, viewportWidth < 560 && styles.av3ahMetricsNarrow]}>
@@ -154,7 +156,7 @@ export default function GoalScenarioPlanner() {
         <View style={styles.warning}><Text style={styles.warningTitle}>Simulation safeguards</Text><Text style={styles.body}>No trades, transfers, goal updates, contribution changes, or REAL portfolio changes have been made.</Text></View>
       </> : null}
 
-      <InvestorJourneyNavigation stage="scenario" onRefresh={load} refreshing={loading} onNext={continueToRecommendations} nextLabel="Continue with this scenario" />
+      <InvestorJourneyNavigation stage="scenario" onRefresh={load} refreshing={loading} onNext={continueToRecommendations} nextDisabled={!canContinue} nextLabel="Continue with this scenario" />
     </ScrollView>
   );
 }

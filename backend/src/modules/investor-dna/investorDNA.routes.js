@@ -1,6 +1,9 @@
 import { Router } from "express";
 
 import * as controller from "./investorDNA.controller.js";
+import { getPracticeState } from "../practice-state/practiceAccountState.controller.js";
+import { postPracticeFunding } from "../practice-state/practiceFunding.controller.js";
+import { getPracticeOms, postPracticeOmsCommand } from "../practice-state/practiceOms.controller.js";
 import { authRequired } from "../../middleware/authRequired.js";
 import { requireRole } from "../../middleware/requireRole.js";
 
@@ -43,5 +46,13 @@ router.patch("/:userId", (req, res, next) => {
 
   return controller.update(req, res, next);
 });
+
+// Read-only Practice recovery; no REAL grant.
+router.get("/:userId/practice-state", getPracticeState);
+// Local, explicitly enabled virtual funding only. No arbitrary snapshot writer.
+router.post("/:userId/practice-state/funding", postPracticeFunding);
+// Local Practice OMS, same authenticated owner and exact command authority.
+router.get("/:userId/practice-state/oms", getPracticeOms);
+router.post("/:userId/practice-state/oms/command", postPracticeOmsCommand);
 
 export default router;

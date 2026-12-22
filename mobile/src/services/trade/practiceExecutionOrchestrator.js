@@ -1,3 +1,4 @@
+import { persistentPracticeOmsEnabled } from "./practiceOmsFrontendAdapter";
 /*
  * PC-031B4M7C5D7F2
  *
@@ -25,6 +26,7 @@
  */
 
 import {
+  runPersistentPracticeExecution,
   loadBasketExecution,
   routeExecutionOrderByMode,
   markExecutionOrderFilled
@@ -287,7 +289,8 @@ export async function inspectPracticeExecutionOrchestrator() {
  * If the app stops after any transition, calling this function
  * again resumes from persisted OMS state.
  */
-export async function runPracticeExecutionOrchestrator() {
+export async function runPracticeExecutionOrchestrator(expectedExecutionId) {
+  if (persistentPracticeOmsEnabled()) return runPersistentPracticeExecution(expectedExecutionId);
   let execution =
     await loadBasketExecution();
 
@@ -497,6 +500,6 @@ export async function runPracticeExecutionOrchestrator() {
  * Recovery intentionally runs the exact same persisted-state
  * machine. There is no separate recovery settlement path.
  */
-export async function resumePracticeExecutionOrchestrator() {
-  return await runPracticeExecutionOrchestrator();
+export async function resumePracticeExecutionOrchestrator(expectedExecutionId) {
+  return await runPracticeExecutionOrchestrator(expectedExecutionId);
 }

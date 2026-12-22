@@ -1,3 +1,4 @@
+import { persistentPracticeOmsEnabled } from "../src/services/trade/practiceOmsFrontendAdapter";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import React, { useCallback, useMemo, useState } from "react";
@@ -2153,6 +2154,10 @@ No settlement was performed.`
   async function executeBrokerReceivedFills(
     received
   ) {
+    if (persistentPracticeOmsEnabled()) {
+      globalThis.alert?.("Use automatic Practice execution recovery or Confirm Handoff in Orders Review. Manual fills are held.");
+      return;
+    }
     let latest = execution;
 
     /*
@@ -2458,8 +2463,9 @@ No settlement was performed.`
    */
   async function resumeAutomaticPracticeExecution() {
     try {
+      if (persistentPracticeOmsEnabled() && !execution?.id) throw new Error("PRACTICE_OMS_EXECUTION_REQUIRED");
       const result =
-        await resumePracticeExecutionOrchestrator();
+        await resumePracticeExecutionOrchestrator(execution?.id);
 
       if (result?.execution) {
         setExecution(result.execution);

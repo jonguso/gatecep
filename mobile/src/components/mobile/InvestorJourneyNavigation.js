@@ -17,7 +17,8 @@ export default function InvestorJourneyNavigation({
   refreshing = false,
   nextLabel,
   previousLabel,
-  onNext
+  onNext,
+  nextDisabled = false
 }) {
   const current = INVESTOR_JOURNEY[stage];
   if (!current) return null;
@@ -42,8 +43,13 @@ export default function InvestorJourneyNavigation({
         ) : null}
       </View>
       <Pressable
-        style={styles.nextButton}
-        onPress={() => onNext ? onNext() : isLast ? router.replace(current.next) : router.push(current.next)}
+        disabled={nextDisabled}
+        accessibilityState={{ disabled: nextDisabled }}
+        style={[styles.nextButton, nextDisabled && styles.disabled]}
+        onPress={() => {
+          if (nextDisabled) return;
+          return onNext ? onNext() : isLast ? router.replace(current.next) : router.push(current.next);
+        }}
       >
         <Text style={styles.nextText}>{nextLabel || (isLast ? "Finish: Home" : "Continue")}</Text>
         <Text style={styles.nextArrow}>›</Text>

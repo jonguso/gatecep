@@ -18,19 +18,14 @@ import {
 } from "../src/features/admin/api/adminApi";
 
 import {
-  loadInvestorContext
-} from "../src/features/investor/investorContextStore";
+  restorePracticeStartup,
+  verifyPracticeStartupSession,
+  verifyPracticeOmsStartupSession
+} from "../src/features/investor/practiceStartupRuntime";
 
 import {
   getCurrentUserId
 } from "../src/auth/authStore";
-import {
-  saveProfile
-} from "../src/utils/onboardingStorage";
-import {
-  restoreInvestorProfileFromCloud
-} from "../src/features/profile/api/investorProfileApi";
-
 import {
   hydrateAuthenticatedInvestorTransactionHistory
 } from "../src/features/transactions/canonicalInvestorTransactionHistoryHydrationService";
@@ -120,6 +115,8 @@ async function waitForUserNamespace({
 export default function Index() {
   const [startupError, setStartupError] = useState(null);
   const [retryVersion, setRetryVersion] = useState(0);
+  const [firstTimePrompt, setFirstTimePrompt] = useState(null);
+  const [firstTimeConsent, setFirstTimeConsent] = useState(null);
   const {
     loading,
     isAuthenticated,
@@ -131,6 +128,7 @@ export default function Index() {
     let cancelled = false;
 
     setStartupError(null);
+    setFirstTimePrompt(null);
 
     async function routeUser() {
       if (loading) {
@@ -236,126 +234,48 @@ export default function Index() {
           );
         }
 
-        const cloudProfileState = {
-          status: "PRACTICE_LOCAL_ONLY",
-          profile: null
+        if (!user?.id || namespaceUserId !== user.id) {
+          throw new Error("PRACTICE_STARTUP_SESSION_CHANGED");
+        }
+        const session = {
+          ownerId: user.id,
+          token: accessToken,
+          isCancelled: () => cancelled
         };
+        const result = await restorePracticeStartup(session, {
+          firstName: user.firstName,
+          lastName: user.lastName,
+          confirmFirstTime:
+            firstTimeConsent?.ownerId === user.id &&
+            firstTimeConsent?.token === accessToken
+        });
+        if (cancelled) return;
+        await verifyPracticeStartupSession(session);
+        if (cancelled) return;
 
-        const context =
-          await loadInvestorContext();
-
-        if (cancelled) {
+        if (result.status === "FIRST_TIME_CONFIRMATION_REQUIRED") {
+          setFirstTimePrompt({ ownerId: user.id, token: accessToken });
           return;
         }
-
-        console.log(
-          "STARTUP INVESTOR CONTEXT:",
-          JSON.stringify(
-            {
-              namespaceUserId,
-              identity: context?.identity,
-              journey: context?.journey,
-              profileFirstName:
-                context?.profile?.firstName,
-              hasInvestorDNA:
-                Boolean(context?.investorDNA),
-              practiceStatus:
-                context?.practicePortfolio?.status,
-              practiceHoldings:
-                context?.practicePortfolio
-                  ?.holdings?.length || 0
-            },
-            null,
-            2
-          )
-        );
-
-        const profile =
-          context?.profile || {};
-
-        const investorDNA =
-          context?.investorDNA || null;
-
-        const practicePortfolio =
-          context?.practicePortfolio || null;
-
-        /*
-         * R71 — Investor journey authority.
-         *
-         * A cloud profile is not proof that Investor DNA
-         * or Practice Portfolio creation is complete.
-         *
-         * Cloud verification failure must not automatically
-         * admit an incomplete investor to Dashboard.
-         */
-        if (cloudProfileState?.status === "UNKNOWN") {
-          console.warn(
-            "Investor cloud profile verification deferred:",
-            cloudProfileState?.error
-          );
-        }
-
-        /*
-         * Registration is the authority for investor names.
-         * Do not infer names from usernames or request them
-         * again during onboarding.
-         */
-        const firstName =
-          String(user?.firstName || "").trim();
-
-        const lastName =
-          String(user?.lastName || "").trim();
-
-        if (!firstName || !lastName) {
-          throw new Error(
-            "AUTHENTICATED_INVESTOR_NAME_REQUIRED"
-          );
-        }
-
-        if (
-          profile?.firstName !== firstName ||
-          profile?.lastName !== lastName
-        ) {
-          await saveProfile({
-            firstName,
-            lastName
-          });
-        }
-
-        const hasInvestorDNA =
-          Boolean(
-            context?.journey?.hasInvestorDNA
-          ) ||
-          Boolean(investorDNA);
-
-        if (!hasInvestorDNA) {
+        if (result.status === "FIRST_TIME_CONFIRMED") {
           router.replace("/new-investor");
           return;
         }
-
-        const hasPracticePortfolio =
-          Boolean(
-            context?.journey
-              ?.hasPracticePortfolio
-          ) ||
-          Boolean(
-            practicePortfolio?.holdings?.length
-          ) ||
-          practicePortfolio?.status ===
-            "ACTIVE";
-
-        if (!hasPracticePortfolio) {
-          router.replace("/starter-plan");
-          return;
+        // Neither a restored DNA record nor a missing local cache proves
+        // that the virtual starter portfolio was never created.
+        if (result.status !== "DASHBOARD_READY") {
+          throw new Error(result.status);
         }
 
-        await hydrateInvestorHistoryBeforeDashboard();
-
-          if (cancelled) {
-            return;
-          }
-
-          router.replace("/(tabs)/dashboard");
+        if (result.source === "PRACTICE_OMS") {
+          // Practice-only startup does not request REAL broker history.
+          await verifyPracticeOmsStartupSession(session);
+        } else {
+          await hydrateInvestorHistoryBeforeDashboard();
+          await verifyPracticeStartupSession(session);
+        }
+        if (cancelled) return;
+        router.replace("/(tabs)/dashboard");
       } catch (error) {
         console.error(
           "Unable to restore GateCEP investor journey:",
@@ -367,15 +287,25 @@ export default function Index() {
          * Restoration errors require retry, not logout.
          */
         if (!cancelled) {
-          const missingNames =
-            error?.message ===
-            "AUTHENTICATED_INVESTOR_NAME_REQUIRED";
-
-          setStartupError(
-            missingNames
-              ? "Your account is missing required registration names. Please contact GateCEP support."
-              : "Unable to restore your investor journey. Please retry."
-          );
+          const messages = {
+            AUTHENTICATED_INVESTOR_NAME_REQUIRED: "Your account is missing required registration names. Please contact GateCEP support.",
+            PRACTICE_PORTFOLIO_RESTORATION_REQUIRED: "Your Practice DNA has been recovered, but your existing Practice portfolio is not available on this device. Please use the device where you created it. No replacement portfolio has been created.",
+            PRACTICE_OMS_FIRST_TIME_HELD: "First-time Practice creation is not enabled in this local persistence UAT. Your existing records are unchanged.",
+            PRACTICE_OMS_CONTEXT_REQUIRED: "Your verified Practice context is incomplete. Please retry restoration.",
+            PRACTICE_STATE_RESTORED_CONTEXT_HELD: "Your original Practice portfolio and history have been recovered from the server. No replacement portfolio has been created. Practice dashboard access on this device is held until investor context and persistent updates are ready.",
+            PRACTICE_STATE_LOCAL_CONFLICT: "This device and the server contain different Practice records. No conflicting records have been overwritten. Please preserve this browser and contact GateCEP support.",
+            PRACTICE_STATE_AUTHORITY_MISSING: "Your previously verified Practice portfolio is no longer confirmed by the server. Your cached records are preserved.",
+            PRACTICE_STATE_AUTHORITY_CONFLICT: "The previous Practice snapshot and current server authority differ. Your existing records are preserved. Please contact GateCEP support.",
+            PRACTICE_STATE_UNAVAILABLE: "The server could not confirm your Practice portfolio. Please retry. No replacement portfolio has been created.",
+            PRACTICE_STATE_DIGEST_MISMATCH: "The recovered Practice records failed their integrity check. No portfolio changes have been made.",
+            PRACTICE_STATE_WEB_STORAGE_REQUIRED: "This local recovery step requires a supported web browser. No replacement portfolio has been created.",
+            PRACTICE_DNA_CONTEXT_RESTORATION_REQUIRED: "Your Practice DNA has been recovered. Your local investor context requires restoration before continuing.",
+            PRACTICE_DNA_RECOVERY_REQUIRED: "We found evidence of a previous Practice journey but could not confirm its DNA. Please return to the original device or contact GateCEP support.",
+            PRACTICE_DNA_CONFLICT: "The server and this device have different Practice DNA records. Your existing records are preserved. Please contact GateCEP support.",
+            PRACTICE_DNA_AUTHORITY_MISSING: "Your previous Practice DNA is no longer confirmed by the server. Your cached records are preserved. Please retry or contact GateCEP support."
+          };
+          setStartupError(messages[error?.code || error?.message] ||
+            "Unable to restore your investor journey. Please retry.");
         }
       }
     }
@@ -390,8 +320,42 @@ export default function Index() {
     isAuthenticated,
     user?.id,
     accessToken,
-    retryVersion
+    retryVersion,
+    firstTimeConsent
   ]);
+
+  if (firstTimePrompt?.ownerId === user?.id && firstTimePrompt?.token === accessToken && isAuthenticated) {
+    return (
+      <View style={styles.screen}>
+        <Text style={styles.message}>
+          No Practice DNA is confirmed for this account yet.
+          If you have already completed onboarding or created a Practice
+          portfolio, return to the original device first.
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          style={styles.retryButton}
+          onPress={() => {
+            setFirstTimeConsent(firstTimePrompt);
+            setFirstTimePrompt(null);
+          }}
+        >
+          <Text style={styles.retryText}>Start first-time onboarding</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          style={styles.retryButton}
+          onPress={() => {
+            setFirstTimeConsent(null);
+            setFirstTimePrompt(null);
+            setRetryVersion(value => value + 1);
+          }}
+        >
+          <Text style={styles.retryText}>Retry restoration</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (startupError) {
     return (
@@ -406,6 +370,7 @@ export default function Index() {
           style={styles.retryButton}
           onPress={() => {
             setStartupError(null);
+            setFirstTimeConsent(null);
             setRetryVersion(value => value + 1);
           }}
         >

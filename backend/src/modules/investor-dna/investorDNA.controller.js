@@ -1,56 +1,14 @@
-import {
-  createInvestorDNA,
-  readInvestorDNA,
-  updateInvestorDNA
-} from "./investorDNA.service.js";
+// DEFECT-003F/006F: local UAT authority for the existing Practice DNA API.
+// The original authenticated USER router and owner checks remain unchanged.
+import { pool } from "../../database/db.js";
+import { createPersistentPracticeInvestorDNA } from "./investorDNA.persistentPractice.candidate.js";
+import { createLocalPracticeDNAQuery, createPracticeDNAHandlers } from "./localPracticeDNA.http.js";
 
-export async function create(req, res, next) {
-  try {
-    const userId = req.user.id;
+const service = createPersistentPracticeInvestorDNA({
+  query: createLocalPracticeDNAQuery({pool})
+});
+const handlers = createPracticeDNAHandlers({service});
 
-    const result = await createInvestorDNA(userId, req.body);
-
-    res.status(201).json({
-      ok: true,
-      ...result
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
-export async function get(req, res, next) {
-  try {
-    const result = await readInvestorDNA(req.user.id);
-
-    if (!result) {
-      return res.status(404).json({
-        ok: false,
-        error: "Investor DNA not found"
-      });
-    }
-
-    res.json({
-      ok: true,
-      ...result
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
-export async function update(req, res, next) {
-  try {
-    const result = await updateInvestorDNA(
-      req.user.id,
-      req.body
-    );
-
-    res.json({
-      ok: true,
-      ...result
-    });
-  } catch (err) {
-    next(err);
-  }
-}
+export const create = handlers.create;
+export const get = handlers.get;
+export const update = handlers.update;

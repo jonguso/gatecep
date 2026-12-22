@@ -34,7 +34,7 @@ import {
   recoverPendingPracticeFunding,
   submitPracticeFundingWithRecovery,
   retryPendingPracticeFunding
-} from "../../src/features/investor/practiceFundingRecoveryCoordinator";
+} from "../../src/features/investor/practiceServerFundingRuntime";
 import {
   getPracticeAdmissionRuntimeStatus
 } from "../../src/features/investor/practiceAdmissionRuntime";

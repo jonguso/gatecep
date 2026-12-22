@@ -1,3 +1,4 @@
+import { holdLegacyPracticeOmsWriter } from "./practiceOmsFrontendAdapter";
 /*
  * PC-031B4M7C5D7F5J1
  *
@@ -193,6 +194,7 @@ export async function loadPracticeExecutionHistory() {
 export async function archiveClosedPracticeExecution(
   execution
 ) {
+  holdLegacyPracticeOmsWriter();
   assertClosedPracticeExecution(
     execution
   );

@@ -1,3 +1,5 @@
+import { readServerPracticeOms, runServerPracticeOmsCommand } from "../../features/investor/practiceServerOmsRuntime";
+import { createPersistentPracticeOmsStore, persistentPracticeOmsEnabled, holdLegacyPracticeOmsWriter } from "./practiceOmsFrontendAdapter";
 import { buildRealOrderBrokerEligibility } from "./brokerExecutionEligibilityService";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getStoredAccessToken, getStoredUser } from "../../features/auth/storage/authStorage";
@@ -24,6 +26,18 @@ import {
 const ACTIVE_BASKET_EXECUTION_KEY = "practiceActiveBasketExecution.uat14b2c1";
 const PREVIOUS_EXECUTION_KEY = "activeBasketExecution";
 
+const serverPracticeOms = createPersistentPracticeOmsStore({
+  identity: practiceIdentity,
+  read: readServerPracticeOms,
+  command: runServerPracticeOmsCommand,
+  loadBasket: loadTradeBasket,
+  normalize: normalizeExecution
+});
+export async function runPersistentPracticeExecution(expectedExecutionId) {
+  return serverPracticeOms.run(expectedExecutionId);
+}
+
+
 function isPracticeRecord(record) {
   const valid = value => value && value.executionMode === "PRACTICE" &&
     value.brokerId === "GDB" && value.advisoryOnly !== true &&
@@ -49,6 +63,7 @@ async function assertPracticeIdentity(identity) {
     throw Error("PRACTICE_SESSION_CHANGED");
 }
 async function writePracticeExecution(value, identity) {
+  holdLegacyPracticeOmsWriter();
   await assertPracticeIdentity(identity);
   await AsyncStorage.setItem(`gatecep:${identity.owner}:${ACTIVE_BASKET_EXECUTION_KEY}`, value);
 }
@@ -193,6 +208,7 @@ async function prepareExecutionForRelease(
 }
 
 export async function createBasketExecution({ forceNew = false } = {}) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.create({ forceNew });
   const identity = await practiceIdentity();
   const existing = await loadBasketExecution();
   const hasActiveExecution =
@@ -334,6 +350,7 @@ export async function createBasketExecution({ forceNew = false } = {}) {
 }
 
 export async function loadBasketExecution() {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.load();
   const identity = await practiceIdentity();
   const prefix = `gatecep:${identity.owner}:`;
   let raw = await AsyncStorage.getItem(prefix + ACTIVE_BASKET_EXECUTION_KEY);
@@ -347,6 +364,7 @@ export async function loadBasketExecution() {
 }
 
 export async function saveBasketExecution(execution) {
+  holdLegacyPracticeOmsWriter();
   if (!execution) return null;
   const identity = await practiceIdentity();
   if (!isPracticeRecord(execution)) throw Error("PRACTICE_EXECUTION_REQUIRED");
@@ -356,6 +374,7 @@ export async function saveBasketExecution(execution) {
 }
 
 export async function clearBasketExecution() {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.release();
   const identity = await practiceIdentity();
   const execution =
     await loadBasketExecution();
@@ -386,6 +405,7 @@ export async function clearBasketExecution() {
 }
 
 export async function updateExecutionOrder(orderId, patch = {}) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.edit(orderId, patch);
   const execution = await loadBasketExecution();
 
   if (!execution) return null;
@@ -408,6 +428,7 @@ export async function updateExecutionOrder(orderId, patch = {}) {
 }
 
 export async function cancelExecutionOrder(orderId) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.cancel(orderId);
   return await updateExecutionOrder(orderId, {
     status: ORDER_STATUS.CANCELLED,
     message: "Cancelled before routing"
@@ -431,6 +452,7 @@ export async function replacePracticeReviewOrderSecurity(
   orderId,
   security = {}
 ) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.replace(orderId, security);
   const execution = await loadBasketExecution();
 
   if (!execution) {
@@ -625,7 +647,8 @@ async function assertRealOrderBrokerAssignment(order = {}, execution = {}) {
   return selected;
 }
 
-export async function queueExecutionOrders() {
+export async function queueExecutionOrders(approvedExecution) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.confirmPrepared(approvedExecution);
   const execution = await loadBasketExecution();
 
   if (!execution) return null;
@@ -691,6 +714,7 @@ export async function queueExecutionOrders() {
 }
 
 export async function routeExecutionOrder(orderId, broker = {}) {
+  holdLegacyPracticeOmsWriter();
   return await updateExecutionOrder(orderId, {
     brokerId: broker.id || broker.brokerId || "GATECEP_PRACTICE",
     brokerName: broker.name || broker.brokerName || "GateCEP Broker",
@@ -764,6 +788,7 @@ async function resolveRealBrokerAccount(order = {}) {
 }
 
 export async function routeExecutionOrderByMode(orderId) {
+  holdLegacyPracticeOmsWriter();
   const execution = await loadBasketExecution();
 
   if (!execution) {
@@ -1336,6 +1361,7 @@ export async function routeExecutionOrderByMode(orderId) {
 }
 
 export async function markBrokerReceived(orderId, brokerPayload = {}) {
+  holdLegacyPracticeOmsWriter();
   const execution = await loadBasketExecution();
   const order = execution?.orders?.find((item) => item.id === orderId);
   const executionMode = canonicalExecutionMode(
@@ -1364,6 +1390,7 @@ export async function markBrokerReceived(orderId, brokerPayload = {}) {
 }
 
 export async function markExecutionOrderPartial(orderId, trade = {}) {
+  holdLegacyPracticeOmsWriter();
   const execution = await loadBasketExecution();
   const order = execution?.orders?.find((item) => item.id === orderId);
   const executionMode = canonicalExecutionMode(
@@ -1414,6 +1441,7 @@ export async function markExecutionOrderPartial(orderId, trade = {}) {
 }
 
 export async function markExecutionOrderFilled(orderId, trade = {}) {
+  holdLegacyPracticeOmsWriter();
   const execution = await loadBasketExecution();
   const order = execution?.orders?.find((item) => item.id === orderId);
   const executionMode = canonicalExecutionMode(
@@ -1599,6 +1627,7 @@ export function normalizeOrder(order = {}) {
 }
 
 export async function deleteExecutionOrder(orderId) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.delete(orderId);
   const execution = await loadBasketExecution();
 
   if (!execution) return null;
@@ -1646,7 +1675,9 @@ export async function deleteExecutionOrder(orderId) {
   });
 }
 
-export async function queueSingleOrder(orderId) {
+export async function queueSingleOrder(orderId, approvedExecution) {
+  if (persistentPracticeOmsEnabled()) return serverPracticeOms.prepare(orderId, approvedExecution);
+  holdLegacyPracticeOmsWriter();
   const execution = await loadBasketExecution();
 
   if (!execution) return null;

@@ -132,6 +132,16 @@ export function useWelcomeJourney() {
       toDNAApiPayload()
     );
 
+    // The persistent endpoint can return an existing authoritative record.
+    // Do not reset flags or replay starter-plan creation in that case.
+    if (data?.created === false) {
+      router.replace("/");
+      return;
+    }
+    if (data?.created !== true || data?.dna?.productScope !== "PRACTICE") {
+      throw new Error("PRACTICE_DNA_CREATE_NOT_CONFIRMED");
+    }
+
     const dna = data.dna;
     const wealthBlueprint = data.wealthBlueprint;
 

@@ -1,3 +1,4 @@
+import { legacyPracticeKeyHeld, assertLegacyPracticeWriteAllowed } from "../../features/investor/practiceLegacyWriterBoundary";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import {
@@ -83,6 +84,8 @@ export async function userGetItem(key) {
    * When found, move the value into the stable
    * backend-user-ID namespace.
    */
+  if (legacyPracticeKeyHeld(canonicalKey)) return null;
+
   const legacyUserIds =
     await getLegacyUserIds();
 
@@ -100,6 +103,7 @@ export async function userGetItem(key) {
       );
 
     if (legacyValue !== null) {
+      assertLegacyPracticeWriteAllowed(canonicalKey);
       await AsyncStorage.setItem(
         canonicalKey,
         legacyValue
@@ -116,15 +120,19 @@ export async function userSetItem(
   key,
   value
 ) {
+  const exactKey = await userKey(key);
+  assertLegacyPracticeWriteAllowed(exactKey);
   return AsyncStorage.setItem(
-    await userKey(key),
+    exactKey,
     value
   );
 }
 
 export async function userRemoveItem(key) {
+  const exactKey = await userKey(key);
+  assertLegacyPracticeWriteAllowed(exactKey);
   return AsyncStorage.removeItem(
-    await userKey(key)
+    exactKey
   );
 }
 
@@ -132,8 +140,10 @@ export async function userMergeItem(
   key,
   value
 ) {
+  const exactKey = await userKey(key);
+  assertLegacyPracticeWriteAllowed(exactKey);
   return AsyncStorage.mergeItem(
-    await userKey(key),
+    exactKey,
     value
   );
 }
@@ -157,6 +167,7 @@ export async function userClearNamespace() {
   );
 
   if (userKeys.length > 0) {
+    userKeys.forEach(key => assertLegacyPracticeWriteAllowed(key));
     await AsyncStorage.multiRemove(
       userKeys
     );

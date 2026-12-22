@@ -1,3 +1,4 @@
+import { persistentPracticeOmsEnabled } from "../src/services/trade/practiceOmsFrontendAdapter";
 import React, { useCallback, useMemo, useState } from "react";
 import {
   Alert,
@@ -181,6 +182,11 @@ export default function Orders() {
         "Verified Broker Evidence Required",
         "REAL orders cannot be manually filled. GateCEP must receive genuine broker execution evidence before REAL holdings, cash, P&L or FIFO can change."
       );
+      return;
+    }
+
+    if (persistentPracticeOmsEnabled()) {
+      router.push("/orders-review");
       return;
     }
 

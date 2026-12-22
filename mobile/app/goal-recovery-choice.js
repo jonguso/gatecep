@@ -3,13 +3,14 @@ import { Pressable, ScrollView, StyleSheet, Text, View,
   useWindowDimensions
 } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
+import { getRecoveryInputIssue, scenarioNumber } from "../src/features/wealth-journey/goalScenarioValidityPolicy";
 import { calculatePreserveGoalFundingNeed } from "../src/features/wealth-journey/preserveGoalRecoveryService";
 import { startDecisionConversation } from "../src/features/trading/coachGDecisionConversationSession";
 import { requestFloatingCoachGOpen } from "../src/features/trading/floatingCoachGActivationService";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
 function first(params,names=[]){for(const name of names){const v=params?.[name];if(v!==undefined&&v!==null&&String(v).trim()!=="")return Array.isArray(v)?v[0]:v;}return null;}
-function num(v){if(v===null||v===undefined||v==="")return null;const x=Number(v);return Number.isFinite(x)?x:null;}
+function num(v){return scenarioNumber(v);}
 function money(v){const x=num(v);return x===null?"N/A":`KES ${x.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;}
 
 // PC-030M20AV3C RESPONSIVE CALIBRATION
@@ -20,16 +21,25 @@ export default function GoalRecoveryChoice(){
   const targetAmount=num(first(params,["targetAmount","goalTarget","targetValue"]));
   const targetDate=first(params,["targetDate","goalTargetDate","date"]);
   const monthlyContribution=num(first(params,["monthlyContribution","contribution","monthly"]));
-  const annualReturnPercentage=num(first(params,["annualReturnPercentage","annualReturn","expectedAnnualReturn","returnPercentage"]))??8;
+  const annualReturnInput=first(params,["annualReturnPercentage","annualReturn","expectedAnnualReturn","returnPercentage"]);
+  const annualReturnPercentage=annualReturnInput===null?8:num(annualReturnInput);
   const projectedValue=num(first(params,["projectedValue","goalProjectedValue"]));
   const requiredMonthlyContribution=num(first(params,["requiredMonthlyContribution","requiredMonthly"]));
   const sectorTargetsJson=first(params,["sectorTargetsJson","targetSectorWeights"]);
-  let projectedShortfall=num(first(params,["goalShortfall","shortfall","projectedShortfall","goalGap","gap"]));
-  if(!(Math.abs(projectedShortfall||0)>0)&&targetAmount!==null&&projectedValue!==null)projectedShortfall=Math.max(targetAmount-projectedValue,0);
+  const shortfallInput=first(params,["goalShortfall","shortfall","projectedShortfall","goalGap","gap"]);
+  const projectedShortfall=shortfallInput===null&&targetAmount!==null&&projectedValue!==null
+    ? Math.max(targetAmount-projectedValue,0) : num(shortfallInput);
   const additionalMonthly=requiredMonthlyContribution!==null&&monthlyContribution!==null?Math.max(0,requiredMonthlyContribution-monthlyContribution):null;
-  const fundingNeed=calculatePreserveGoalFundingNeed({projectedShortfall,targetDate,annualReturnPercentage});
+  const recoveryIssue=getRecoveryInputIssue({
+    targetAmount,targetDate,monthlyContribution,annualReturnPercentage,
+    projectedValue,requiredMonthlyContribution,projectedShortfall
+  });
+  const fundingNeed=recoveryIssue?null:calculatePreserveGoalFundingNeed({projectedShortfall,targetDate,annualReturnPercentage});
+  const recoveryAvailable=!recoveryIssue&&projectedShortfall>0&&fundingNeed?.available===true&&Number.isFinite(fundingNeed.requiredNow)&&fundingNeed.requiredNow>0;
+  const noRecoveryNeeded=!recoveryIssue&&projectedShortfall===0;
 
   function openDiversifiedAllocation(){
+    if (!recoveryAvailable) return;
     router.push({pathname:"/goal-recovery-allocation",params:{
       goalName,targetAmount:targetAmount??"",targetDate:targetDate||"",
       monthlyContribution:monthlyContribution??"",recoveryAmount:fundingNeed?.requiredNow??"",
@@ -41,6 +51,7 @@ export default function GoalRecoveryChoice(){
   }
 
   function discuss(option){
+    if (!recoveryAvailable) return;
     const scenario={source:"COACH_G_RECOVERY",action:"EXPLORE",security:null,amount:null,quantity:null,price:null,
       investorReason:`${option} recovery for ${goalName}.`,decisionPriority:"GOAL_RECOVERY",
       goalContext:{goalName,targetAmount,targetDate,monthlyContribution,requiredMonthlyContribution,
@@ -69,6 +80,7 @@ export default function GoalRecoveryChoice(){
       <Text style={styles.eyebrow}>COACH G · GOAL RECOVERY</Text>
       <Text style={[styles.title, av3cWidth < 720 && { fontSize: 28, lineHeight: 34 }, av3cWidth < 480 && { fontSize: 25, lineHeight: 31 }]}>Choose how you want to close the gap</Text>
     </InvestorTopChromeHeader>
+    {recoveryAvailable ? <>
     <Text style={styles.body}>A projected future shortfall, a lump sum needed today, and an additional monthly contribution are different recovery amounts.</Text>
 
     <View style={styles.card}>
@@ -98,6 +110,12 @@ export default function GoalRecoveryChoice(){
     <Option title="OPTION 4 · BALANCED RECOVERY" headline="Smaller monthly increase + smaller extension"
       body="Combine a smaller contribution increase with a modest timeline extension so one assumption does not carry the entire recovery plan."
       action="Build a balanced recovery" onPress={()=>discuss("BALANCED")}/>
+
+    </> : <View style={styles.card}>
+      <Text style={styles.goal}>{noRecoveryNeeded ? "No recovery needed" : "Scenario unavailable"}</Text>
+      <Text style={styles.body}>{noRecoveryNeeded ? "This valid scenario has no projected goal shortfall." : recoveryIssue || "A reliable recovery amount could not be calculated."}</Text>
+      <Pressable style={styles.secondary} onPress={()=>router.replace("/goal-scenario-planner")}><Text style={styles.secondaryText}>Return to Goal Recovery Simulator</Text></Pressable>
+    </View>}
 
     <View style={styles.safeguard}><Text style={styles.safeguardTitle}>Advisory only</Text><Text style={styles.small}>Choosing an option does not change your saved goal, contribution, REAL portfolio, Practice portfolio, Investor DNA, or place a broker order.</Text></View>
   </ScrollView>;
