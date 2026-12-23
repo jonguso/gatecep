@@ -1,4 +1,5 @@
 import { loadInvestorContext } from "../investor/investorContextStore";
+import { loadServerRealInvestorContext, bindCanonicalRealDNA } from "../investor-dna/realDNARuntime";
 import { readRealGoalMode, captureRealGoalSession, loadServerRealGoals,
   bindCanonicalRealGoals, rejectRealGoalSession } from "./realGoalDetailsRuntime";
 import { loadUnifiedPortfolio } from "../../portfolio/unifiedPortfolioApi";
@@ -305,7 +306,7 @@ export async function buildCanonicalRealWealthContext({
     serverGoals
   ] =
     await Promise.all([
-      loadInvestorContext(),
+      realSession ? loadServerRealInvestorContext(realSession) : loadInvestorContext(),
       loadUnifiedPortfolio({ broker }),
       buildSyncStatus(),
       loadCanonicalRealAvailableCash(),
@@ -365,7 +366,10 @@ export async function buildCanonicalRealWealthContext({
       investorType: identity?.investorType || null,
       riskProfile: identity?.riskProfile || null
   };
-  if (realSession) bindCanonicalRealGoals(investor, realSession, trackableGoals);
+  if (realSession) {
+    bindCanonicalRealGoals(investor, realSession, trackableGoals);
+    bindCanonicalRealDNA(investor, realSession, investorContext);
+  }
   return {
     generatedAt: new Date().toISOString(),
     investor,

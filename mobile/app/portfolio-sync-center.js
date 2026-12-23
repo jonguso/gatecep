@@ -1,3 +1,4 @@
+import { realOnboardingEnabled, shouldResumeInitialRealSetup } from "../src/features/investor-dna/realEntrySetupRuntime";
 import React, { useCallback, useRef, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View,
   useWindowDimensions
@@ -622,9 +623,13 @@ export default function PortfolioSyncCenter() {
         SELECTED_EVIDENCE_ACCOUNT_KEY
       );
 
-      router.replace(
-        "/portfolio-hub?brokerSnapshot=ADOPTED"
-      );
+      if (realOnboardingEnabled() && await shouldResumeInitialRealSetup()) {
+        router.replace("/real-entry-setup");
+      } else {
+        router.replace(
+          "/portfolio-hub?brokerSnapshot=ADOPTED"
+        );
+      }
     } catch (error) {
       const uncertain =
         error?.code === "BROKER_SNAPSHOT_OUTCOME_UNKNOWN";

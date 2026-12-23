@@ -34,6 +34,7 @@ import usersRoutes from "./modules/users/users.routes.js";
 import adminRoutes from "./modules/admin/admin.routes.js";
 import investorDNARoutes from "./modules/investor-dna/investorDNA.routes.js";
 import { getRealGoals, postRealGoal } from "./modules/investor-goals/realGoals.controller.js";
+import { getRealDNA, postRealDNA } from "./modules/investor-dna/realDNA.controller.js";
 import portfolioRoutes from "./modules/portfolio/portfolio.routes.js";
 import cashRoutes from "./modules/cash/cash.routes.js";
 import brokerLinksRoutes from "./modules/broker-links/brokerLinks.routes.js";
@@ -318,11 +319,20 @@ app.use((req, res, next) => {
     req.path === "/real-goals" &&
     (req.method === "GET" || req.method === "POST");
 
+  // Local UAT ONLY: confirmed initial REAL DNA, never a Practice or portfolio writer.
+  const localRealDNAAllowed =
+    localRealUatAuthorized() &&
+    process.env.REAL_DEPLOYED_UAT_ENABLED === "false" &&
+    process.env.REAL_LOCAL_DNA_ENABLED === "true" &&
+    req.path === "/real-investor-dna" &&
+    (req.method === "GET" || req.method === "POST");
+
   const allowed =
     dashboardReadAllowed ||
     deployedUploadAllowed ||
     localBrokerHistoryReadAllowed ||
-    localRealGoalsAllowed;
+    localRealGoalsAllowed ||
+    localRealDNAAllowed;
 
   if (!allowed) {
     return res.status(503).json({
@@ -366,6 +376,8 @@ app.use("/investor-dna", investorDNARoutes);
 // These exact routes are after the global authenticated REAL grant boundary.
 app.get("/real-goals", getRealGoals);
 app.post("/real-goals", postRealGoal);
+app.get("/real-investor-dna", getRealDNA);
+app.post("/real-investor-dna", postRealDNA);
 app.use("/user-profile", userProfileRoutes);
 app.use("/verified-news", verifiedNewsRoutes);
 app.use("/fundamental-evidence", fundamentalEvidenceRoutes);

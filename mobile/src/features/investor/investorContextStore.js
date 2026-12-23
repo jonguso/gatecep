@@ -1,4 +1,5 @@
 import { loadScopedPracticeContextIfEnabled } from "./practiceScopedContextRuntime";
+import { loadScopedRealInvestorContextIfReal } from "../investor-dna/realDNARuntime";
 import {
   userGetItem,
   userSetItem
@@ -23,7 +24,9 @@ function parseStoredValue(value) {
 export async function loadInvestorContext() {
   const scoped = await loadScopedPracticeContextIfEnabled();
   if (scoped !== null) return scoped;
-  // The established legacy/funding-only and REAL branches remain unchanged.
+  const realScoped = await loadScopedRealInvestorContextIfReal();
+  if (realScoped !== null) return realScoped;
+  // The established non-REAL legacy/funding-only branch remains unchanged.
   const [
     profileRaw,
     dnaRaw,

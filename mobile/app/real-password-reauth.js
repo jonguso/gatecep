@@ -11,6 +11,7 @@ import {
   View
 } from "react-native";
 import { router, useFocusEffect } from "expo-router";
+import { realEntryRoute } from "../src/features/investor-dna/realEntrySetupRuntime";
 
 import { getStoredAccessToken } from
   "../src/features/auth/storage/authStorage";
@@ -216,7 +217,7 @@ export default function RealPasswordReauthScreen() {
       lifecycle.complete(ticket);
       setPassword("");
       setVisible(false);
-      router.replace("/(tabs)/dashboard");
+      router.replace(realEntryRoute());
     } catch (failure) {
       if (!lifecycle.isCurrent(ticket)) return;
       lifecycle.fail(ticket);

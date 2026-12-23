@@ -45,6 +45,7 @@ import {
 } from "../src/components/mobile/MobileUI";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 import { persistentPracticeGoalsEnabled } from "../src/features/wealth-journey/practiceGoalDetailsRuntime";
+import { persistentRealDNAEnabled } from "../src/features/investor-dna/realDNARuntime";
 import { loadCanonicalPracticeGoals } from "../src/features/wealth-journey/goalDetailsService";
 import { verifyScopedPracticeSession } from "../src/features/investor/practiceScopedContextRuntime";
 import { createPracticeGoalJourneyReader, practiceGoalEditorParams } from "../src/features/wealth-journey/practiceGoalJourney";
@@ -689,6 +690,17 @@ function ReadinessBanner({
           Still needed:{" "}
           {missing.join(", ")}
         </Text>
+      ) : null}
+
+      {persistentRealDNAEnabled() ? (
+        <Pressable
+          style={styles.goalDetailsButton}
+          onPress={() => router.push("/real-investor-dna")}
+        >
+          <Text style={styles.goalDetailsButtonText}>
+            {missing.includes("INVESTOR_DNA") ? "Complete REAL Investor DNA" : "View or Complete REAL Investor DNA"}
+          </Text>
+        </Pressable>
       ) : null}
 
       {missing.includes("TRACKABLE_GOAL_DETAILS") ? (

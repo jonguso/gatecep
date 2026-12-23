@@ -1,4 +1,5 @@
 import { readRealGoalMode, loadRealGoalsForProvider } from "./realGoalDetailsRuntime";
+import { loadRealInvestorContextForProvider } from "../investor-dna/realDNARuntime";
 import {
   loadInvestorContext
 } from "../investor/investorContextStore";
@@ -718,7 +719,10 @@ let portfolioCache = null;
 let behaviorCache = null;
 let healthCache = null;
 
-async function loadCachedInvestorContext() {
+async function loadCachedInvestorContext(seedContext) {
+  if (await readRealGoalMode() === "REAL") {
+    return adaptInvestorContextForWealthJourney(await loadRealInvestorContextForProvider(seedContext));
+  }
   if (!contextCache) {
     contextCache =
       loadInvestorContext()
@@ -817,9 +821,9 @@ export function registerRealGatecepWealthJourneyProviders({
     INVESTOR_WEALTH_CONTEXT_DOMAINS
       .INVESTOR,
     "loadInvestorContext",
-    async () => {
+    async ({ seedContext } = {}) => {
       const context =
-        await loadCachedInvestorContext();
+        await loadCachedInvestorContext(seedContext);
 
       return context
         .investor;
@@ -830,9 +834,9 @@ export function registerRealGatecepWealthJourneyProviders({
     INVESTOR_WEALTH_CONTEXT_DOMAINS
       .DNA,
     "loadInvestorContext.investorDNA",
-    async () => {
+    async ({ seedContext } = {}) => {
       const context =
-        await loadCachedInvestorContext();
+        await loadCachedInvestorContext(seedContext);
 
       return context
         .investorDNA;
@@ -857,9 +861,9 @@ export function registerRealGatecepWealthJourneyProviders({
     INVESTOR_WEALTH_CONTEXT_DOMAINS
       .PRACTICE,
     "loadInvestorContext.practicePortfolio",
-    async () => {
+    async ({ seedContext } = {}) => {
       const context =
-        await loadCachedInvestorContext();
+        await loadCachedInvestorContext(seedContext);
 
       return safeArray(
         context

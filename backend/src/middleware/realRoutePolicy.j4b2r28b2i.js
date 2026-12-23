@@ -11,6 +11,7 @@
  */
 
 const REAL_PREFIXES = Object.freeze([
+  "/real-investor-dna",
   "/real-goals",
   "/user-portfolio",
   "/user-cash",
