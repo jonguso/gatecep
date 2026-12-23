@@ -58,6 +58,20 @@ export default function PortfolioSyncCenter() {
     canonicalTransactionHistory: null
   });
   const [brokerAccounts, setBrokerAccounts] = useState([]);
+  const [initialRealSetup, setInitialRealSetup] = useState(false);
+  const initialRegistrationInFlight = useRef(false);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    setInitialRealSetup(false);
+    if (realOnboardingEnabled()) {
+      shouldResumeInitialRealSetup().then(pending => {
+        if (active) setInitialRealSetup(pending === true);
+      }).catch(() => {
+        if (active) setInitialRealSetup(false);
+      });
+    }
+    return () => { active = false; };
+  }, []));
   const [selectedBrokerAccountId, setSelectedBrokerAccountId] = useState(null);
   const [confirmVisible, setConfirmVisible] = useState(false);
   const confirmedSnapshotRef = useRef(null);
@@ -471,7 +485,54 @@ export default function PortfolioSyncCenter() {
     }
   }
 
+  async function openInitialBrokerRegistration() {
+    if (initialRegistrationInFlight.current) return;
+    initialRegistrationInFlight.current = true;
+    try {
+      if (!realOnboardingEnabled() || !await shouldResumeInitialRealSetup()) {
+        throw new Error("Open REAL account setup before registering your first broker.");
+      }
+      const cloud = await getUserBrokers({ requireCloud: true });
+      // Check the same authorized setup session again after the cloud read.
+      if (!await shouldResumeInitialRealSetup()) {
+        throw new Error("REAL setup session changed. Log in to REAL again.");
+      }
+      if (cloud?.ok !== true || cloud.source !== "CLOUD" || !Array.isArray(cloud.brokers)) {
+        throw new Error("Unable to verify your registered broker accounts.");
+      }
+      if (cloud.brokers.length !== 0) {
+        throw new Error("A REAL broker is already registered. Return to setup and select the existing account.");
+      }
+      router.push({ pathname: "/broker-profile", params: { entry: "REAL_SETUP" } });
+    } catch (error) {
+      setState(current => ({
+        ...current, error: error?.message || "Unable to verify first REAL broker setup."
+      }));
+    } finally {
+      initialRegistrationInFlight.current = false;
+    }
+  }
+
+  async function returnFromRealSyncCenter() {
+    if (realOnboardingEnabled()) {
+      try {
+        if (await shouldResumeInitialRealSetup()) {
+          router.replace("/real-entry-setup");
+          return;
+        }
+      } catch {
+        router.replace("/real-entry-setup");
+        return;
+      }
+    }
+    router.replace("/portfolio-hub");
+  }
+
   function openValuationUpload() {
+    if (!selectedBrokerAccountKey && realOnboardingEnabled() && brokerAccounts.length === 0) {
+      void openInitialBrokerRegistration();
+      return;
+    }
     if (!selectedBrokerAccountKey) {
       setState((current) => ({
         ...current,
@@ -666,7 +727,7 @@ export default function PortfolioSyncCenter() {
       footer={
         <StickyActionBar
           secondaryLabel="Portfolio"
-          onSecondary={() => router.replace("/portfolio-hub")}
+          onSecondary={returnFromRealSyncCenter}
           primaryLabel={primaryLabel}
           onPrimary={continueJourney}
         />
@@ -676,11 +737,17 @@ export default function PortfolioSyncCenter() {
       <MobileHeader
         title="Sync & Reconcile"
         subtitle="Verify the broker account and review each evidence type before reconciling REAL portfolio data."
-        onBack={() => router.replace("/portfolio-hub")}
+        onBack={returnFromRealSyncCenter}
         actionLabel="History"
         onAction={() => router.push("/broker-sync-history")}
       />
       <JourneyStepper steps={STEPS} activeIndex={evidenceReady ? 1 : 0} />
+      {initialRealSetup && brokerAccounts.length === 0 ? (
+        <ContainedPanel title="Connect your first REAL broker" subtitle="Register the account that owns your valuation and cash statement">
+          <Text style={styles.body}>Upload both matching documents after registering your broker. Transaction / Order History is optional.</Text>
+          <ActionButton label="Register REAL Broker" onPress={openInitialBrokerRegistration} />
+        </ContainedPanel>
+      ) : null}
       <ActiveUserBanner />
 
       {state.error ? <StatusBanner tone="danger" title="REAL data unavailable" message={state.error} /> : null}
@@ -817,8 +884,18 @@ export default function PortfolioSyncCenter() {
           <Text style={styles.protection}>A REAL broker is connected. Holdings and cash must now come through verified broker evidence or the live broker adapter.</Text>
         ) : (
           <>
-            <ActionButton label="Create Initial REAL Portfolio" onPress={() => router.push("/broker-upload")} />
-            <ActionButton label="Set Initial REAL Cash" onPress={() => router.push("/(tabs)/funds")} />
+            {realOnboardingEnabled() ? (
+              <>
+                <Text style={styles.body}>Register your first REAL broker, then upload the matching portfolio valuation and cash statement in this Sync Center.</Text>
+                <ActionButton label="Create Initial REAL Portfolio" onPress={openInitialBrokerRegistration} />
+                <ActionButton label="Set Initial REAL Cash" onPress={openInitialBrokerRegistration} />
+              </>
+            ) : (
+              <>
+                <ActionButton label="Create Initial REAL Portfolio" onPress={() => router.push("/broker-upload")} />
+                <ActionButton label="Set Initial REAL Cash" onPress={() => router.push("/(tabs)/funds")} />
+              </>
+            )}
           </>
         )}
       </ContainedPanel> : null}

@@ -8,7 +8,8 @@ import {
   TextInput,
   View
 } from "react-native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
+import { realOnboardingEnabled, shouldResumeInitialRealSetup } from "../src/features/investor-dna/realEntrySetupRuntime";
 import {
   userGetItem,
   userSetItem
@@ -31,8 +32,10 @@ const brokers = [
 
 // PC-030M20AV3K RESPONSIVE CALIBRATION
 export default function BrokerProfile() {
+  const params = useLocalSearchParams();
+  const initialRealSetup = params?.entry === "REAL_SETUP";
   const [form, setForm] = useState({
-    broker: getDefaultBroker().code,
+    broker: initialRealSetup ? "" : getDefaultBroker().code,
     clientNumber: "",
     cdsNumber: "",
     brokerEmail: ""
@@ -44,8 +47,21 @@ export default function BrokerProfile() {
   const confirmedRegistrationRef = useRef(null);
 
   useEffect(() => {
+    if (initialRealSetup) {
+      confirmedRegistrationRef.current = null;
+      setForm({ broker: "", clientNumber: "", cdsNumber: "", brokerEmail: "" });
+      setStatus("");
+      return;
+    }
     loadExistingProfile();
-  }, []);
+  }, [initialRealSetup]);
+
+  async function requireInitialSetupSession() {
+    if (!initialRealSetup) return;
+    if (!realOnboardingEnabled() || !await shouldResumeInitialRealSetup()) {
+      throw new Error("REAL account setup is no longer authorized. Return to REAL setup.");
+    }
+  }
 
   async function loadExistingProfile() {
     try {
@@ -84,6 +100,10 @@ export default function BrokerProfile() {
     }
 
     const isPractice = selectedBroker.type === "demo";
+    if (initialRealSetup && selectedBroker.type !== "broker") {
+      Alert.alert("REAL broker required", "Select a supported REAL broker.");
+      return false;
+    }
 
     const clientNumber = String(
       form.clientNumber || ""
@@ -114,6 +134,7 @@ export default function BrokerProfile() {
     let registrationConfirmed = false;
 
     try {
+      await requireInitialSetupSession();
       let cloudBroker = null;
 
       if (!isPractice) {
@@ -142,6 +163,7 @@ export default function BrokerProfile() {
           cloudBroker = cached.cloudBroker;
         } else {
           confirmedRegistrationRef.current = null;
+          await requireInitialSetupSession();
           cloudBroker = await addUserBroker({
             broker: selectedBroker.code,
             clientNumber,
@@ -212,6 +234,7 @@ export default function BrokerProfile() {
       };
 
       const assertRegistrationUser = async () => {
+        await requireInitialSetupSession();
         if (!cloudBroker) return;
 
         const activeUser = await getStoredUser();
@@ -351,10 +374,19 @@ export default function BrokerProfile() {
 
   async function saveAndContinue() {
     const ok = await saveProfile();
+    if (!ok) return;
 
-    if (ok) {
-      router.push("/broker-upload");
+    if (initialRealSetup) {
+      try {
+        await requireInitialSetupSession();
+        router.replace("/portfolio-sync-center");
+      } catch (error) {
+        setStatus(error?.message || "Return to REAL setup and verify the broker.");
+      }
+      return;
     }
+
+    router.push("/broker-upload");
   }
 
   return (
@@ -364,9 +396,9 @@ export default function BrokerProfile() {
 
         <Pressable
           style={styles.dashboardButton}
-          onPress={() => router.replace("/(tabs)/dashboard")}
+          onPress={() => router.replace(initialRealSetup ? "/real-entry-setup" : "/(tabs)/dashboard")}
         >
-          <Text style={styles.dashboardButtonText}>Dashboard</Text>
+          <Text style={styles.dashboardButtonText}>{initialRealSetup ? "REAL Setup" : "Dashboard"}</Text>
         </Pressable>
       </View>
 
@@ -388,7 +420,7 @@ export default function BrokerProfile() {
       <Text style={styles.label}>Broker</Text>
 
       <View style={styles.brokerGrid}>
-        {BROKERS.map((broker) => {
+        {BROKERS.filter(broker => !initialRealSetup || broker.type === "broker").map((broker) => {
   const active = form.broker === broker.code;
 
   return (
@@ -412,7 +444,7 @@ export default function BrokerProfile() {
 
       <Input
         label="Client / Account Number"
-        placeholder="Optional"
+        placeholder={initialRealSetup ? "Required" : "Optional"}
         value={form.clientNumber}
         onChangeText={(value) =>
           setForm({
@@ -424,7 +456,7 @@ export default function BrokerProfile() {
 
       <Input
         label="CDS Number"
-        placeholder="Optional"
+        placeholder={initialRealSetup ? "Required" : "Optional"}
         value={form.cdsNumber}
         onChangeText={(value) =>
           setForm({
@@ -466,12 +498,14 @@ export default function BrokerProfile() {
         <Text style={styles.primaryText}>Save and Continue to Upload</Text>
       </Pressable>
 
-      <Pressable style={styles.secondaryButton} onPress={saveProfile} disabled={saving}>
-        <Text style={styles.secondaryText}>Save Broker Profile Only</Text>
-      </Pressable>
+      {!initialRealSetup ? (
+        <Pressable style={styles.secondaryButton} onPress={saveProfile} disabled={saving}>
+          <Text style={styles.secondaryText}>Save Broker Profile Only</Text>
+        </Pressable>
+      ) : null}
 
-      <Pressable onPress={() => router.push("/broker-account-center")}>
-        <Text style={styles.backLink}>Back to Broker Account Center</Text>
+      <Pressable onPress={() => initialRealSetup ? router.replace("/real-entry-setup") : router.push("/broker-account-center")}>
+        <Text style={styles.backLink}>{initialRealSetup ? "Back to REAL Setup" : "Back to Broker Account Center"}</Text>
       </Pressable>
       </ContainedPanel>
     </ScrollView>

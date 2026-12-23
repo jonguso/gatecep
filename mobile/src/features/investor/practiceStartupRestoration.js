@@ -136,7 +136,7 @@ function localApiBase(value) {
   return url.origin;
 }
 
-export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,readSession,apiUrl,digestUtf8,commitMissing,omsEnabled=()=>false,restoreOmsAtStartup,verifyRestoredContext}) {
+export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,readSession,apiUrl,digestUtf8,commitMissing,omsEnabled=()=>false,restoreOmsAtStartup,verifyRestoredContext,starterEnabled=()=>false,readStarterStatus}) {
   async function assertSession({ownerId,token,isCancelled=()=>false}) {
     if (isCancelled() || typeof ownerId!=="string" || !UUID.test(ownerId) || typeof token!=="string" || !token) fail("PRACTICE_STARTUP_SESSION_CHANGED");
     const current=await readSession();
@@ -158,6 +158,29 @@ export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,re
     const raw=await snapshot();
     const evidence=localEvidence(raw,ownerId);
     const combined=omsEnabled()===true;
+    const starter=combined&&starterEnabled(ownerId)===true;
+    // Dedicated first setup cannot adopt legacy browser money or context.
+    // Identity-only profiles and explicit false completion flags are harmless.
+    async function requireEmptyStarterBrowser(){
+      const falseFlags=new Set(["questionnaireCompleted","onboardingCompleted","practicePortfolioCreated"]);
+      if(evidence.previousEvidence||keys.some(k=>k!=="investorProfile"&&has(raw[k])&&
+        !(falseFlags.has(k)&&raw[k]==="false"))||has(await readExact(prefix+"ManualPortfolio")))
+        fail("PRACTICE_DNA_RECOVERY_REQUIRED");
+      const aliases=(currentSession.aliases||[]).filter(v=>typeof v==="string")
+        .map(v=>v.trim().toLowerCase()).filter(v=>v&&v!==ownerId&&v!=="guest"&&v!=="demo"&&!v.includes(":"));
+      for(const alias of new Set(aliases))
+        for(const k of [...keys,"ManualPortfolio"])
+          if(has(await readExact("gatecep:"+alias+":"+k)))fail("PRACTICE_DNA_RECOVERY_REQUIRED");
+      const current=await snapshot();
+      if(keys.some(k=>current[k]!==raw[k]))fail("PRACTICE_LOCAL_STATE_CHANGED");
+    }
+    async function starterStatus(){
+      if(typeof readStarterStatus!=="function")fail("PRACTICE_STARTER_UNAVAILABLE");
+      const status=await readStarterStatus(session);
+      await assertSession(session);
+      if(status?.ownerId!==ownerId||status.productScope!=="PRACTICE")fail("PRACTICE_STARTER_UNAVAILABLE");
+      return status;
+    }
     const omsEvidence=raw.practiceOmsAuthority!==null||raw.practiceOmsCacheSyncPending!==null;
     if(!combined&&omsEvidence)fail("PRACTICE_OMS_ACTIVATION_REQUIRED");
 
@@ -180,7 +203,15 @@ export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,re
     // must never initiate enrollment, even after first-time confirmation.
     if (!record && (omsEvidence || (combined && (raw["practiceActiveBasketExecution.uat14b2c1"]!==null || raw.activeBasketExecution!==null)))) fail("PRACTICE_DNA_AUTHORITY_MISSING");
     if (!record && evidence.requiresServerConfirmation) fail("PRACTICE_DNA_OWNER_SCOPE_UNVERIFIED");
-    if (!record && combined) fail("PRACTICE_OMS_FIRST_TIME_HELD");
+    if (!record && combined && !starter) fail("PRACTICE_OMS_FIRST_TIME_HELD");
+    if (!record && starter) {
+      await requireEmptyStarterBrowser();
+      const status=await starterStatus();
+      if(status.status!=="WELCOME_REQUIRED")fail("PRACTICE_STARTER_UNAVAILABLE");
+      await requireEmptyStarterBrowser();
+      // Never seed shared profile or browser DNA in the persistent Practice flow.
+      return {status:confirmFirstTime?"FIRST_TIME_CONFIRMED":"FIRST_TIME_CONFIRMATION_REQUIRED"};
+    }
     if (!record && evidence.localDNA) {
       // An existing scoped server cache followed by a missing server row
       // is inconsistent, not authorization to recreate a record.
@@ -222,6 +253,17 @@ export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,re
     if (evidence.localDNA && !eq(evidence.localDNA,record.dna)) fail("PRACTICE_DNA_CONFLICT");
     const latest=await snapshot();
     if (keys.some(key=>latest[key]!==raw[key])) fail("PRACTICE_LOCAL_STATE_CHANGED");
+    if(starter){
+      const status=await starterStatus();
+      if(status.status==="STARTER_REQUIRED"){
+        await requireEmptyStarterBrowser();
+        if(status.plan?.ownerId!==ownerId||status.plan.productScope!=="PRACTICE"||
+          status.plan.dnaId!==record.dna.id||status.plan.dnaUpdatedAt!==record.dna.updatedAt)
+          fail("PRACTICE_STARTER_PREVIEW_INVALID");
+        return {status:"FIRST_TIME_STARTER_REQUIRED",plan:status.plan};
+      }
+      if(status.status!=="READY")fail("PRACTICE_STARTER_UNAVAILABLE");
+    }
     let practiceState;
     if(combined){
       if(typeof restoreOmsAtStartup!=="function")fail("PRACTICE_OMS_STARTUP_REQUIRED");

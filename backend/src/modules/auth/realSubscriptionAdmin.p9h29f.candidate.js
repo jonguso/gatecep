@@ -194,6 +194,11 @@ export function createRealSubscriptionAdmin({
         ) {
           deny("REAL_ADMIN_EXPIRY_REQUIRED");
         }
+        // Match the existing database adapter limit for first activation.
+        if (action === "ACTIVATE" &&
+            activationExpiry.getTime() - now.getTime() > 30 * 24 * 60 * 60 * 1000) {
+          deny("REAL_ADMIN_EXPIRY_WINDOW_EXCEEDED");
+        }
       }
 
       if (

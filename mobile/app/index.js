@@ -261,6 +261,10 @@ export default function Index() {
           router.replace("/new-investor");
           return;
         }
+        if (result.status === "FIRST_TIME_STARTER_REQUIRED") {
+          router.replace("/starter-plan");
+          return;
+        }
         // Neither a restored DNA record nor a missing local cache proves
         // that the virtual starter portfolio was never created.
         if (result.status !== "DASHBOARD_READY") {

@@ -5,6 +5,7 @@ import { getPracticeState } from "../practice-state/practiceAccountState.control
 import { postPracticeFunding } from "../practice-state/practiceFunding.controller.js";
 import { getPracticeOms, postPracticeOmsCommand } from "../practice-state/practiceOms.controller.js";
 import { getPracticeGoals, postPracticeGoal } from "../investor-goals/practiceGoals.controller.js";
+import { getPracticeStarter, postPracticeStarter } from "../practice-state/practiceStarter.controller.js";
 import { authRequired } from "../../middleware/authRequired.js";
 import { requireRole } from "../../middleware/requireRole.js";
 
@@ -55,6 +56,15 @@ router.post("/:userId/practice-state/funding", postPracticeFunding);
 // Local Practice OMS, same authenticated owner and exact command authority.
 router.get("/:userId/practice-state/oms", getPracticeOms);
 router.post("/:userId/practice-state/oms/command", postPracticeOmsCommand);
+
+// Dedicated first-time Practice setup, only in the explicitly opted-in local HOLD runtime.
+// The handlers independently recheck owner, role, connected database and quote authority.
+if (process.env.PRACTICE_LOCAL_STARTER_ENABLED === "true" &&
+    process.env.NODE_ENV === "development" && process.env.UAT_RELEASE === "HOLD" &&
+    process.env.REAL_DEPLOYED_UAT_ENABLED !== "true") {
+  router.get("/:userId/practice-state/starter", getPracticeStarter);
+  router.post("/:userId/practice-state/starter", postPracticeStarter);
+}
 
 // Local opt-in Practice goal details; no REAL goal or portfolio mutation.
 router.get("/:userId/practice-goals", getPracticeGoals);

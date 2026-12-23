@@ -161,12 +161,14 @@ test("older username namespace is evidence for recovery, never copied or submitt
   assert.equal(f.calls.length,1);
   assert.equal(f.writes.length,0);
 });
-test("startup uses existing protected admin check and no automatic starter or questionnaire route; returning POST is guarded",()=>{
+test("startup uses existing protected admin check and only verified starter or questionnaire status; returning POST is guarded",()=>{
   const index=fs.readFileSync(new URL("../../../mobile/app/index.js",import.meta.url),"utf8");
   const welcome=fs.readFileSync(new URL("../../../mobile/src/features/welcome/hooks/useWelcomeJourney.js",import.meta.url),"utf8");
   assert.match(index,/await loadAdminOverview\(accessToken\)/);
   assert.ok(index.indexOf('router.replace("/admin")')<index.indexOf("await restorePracticeStartup("));
-  assert.doesNotMatch(index,/router\.replace\("\/starter-plan"\)/);
+  assert.equal((index.match(/router\.replace\("\/starter-plan"\)/g)||[]).length,1);
+  assert.match(index,/if \(result\.status === "FIRST_TIME_STARTER_REQUIRED"\) \{\s*router\.replace\("\/starter-plan"\);\s*return;\s*\}/);
+  assert.ok(index.indexOf("await verifyPracticeStartupSession(session)")<index.indexOf('router.replace("/starter-plan")'));
   assert.match(index,/if \(result\.status === "FIRST_TIME_CONFIRMED"\)/);
   assert.match(index,/await verifyPracticeStartupSession\(session\)/);
   assert.ok(welcome.indexOf("if (data?.created === false)")<welcome.indexOf('await userSetItem('));

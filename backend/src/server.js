@@ -327,12 +327,37 @@ app.use((req, res, next) => {
     req.path === "/real-investor-dna" &&
     (req.method === "GET" || req.method === "POST");
 
+  // Local first-portfolio UAT: exact existing verified writers only.
+  // The optional existing canonical history import shares the same guard.
+  // No direct holdings, cash, order or unrelated write is opened.
+  const localRealUploadAllowed =
+    localRealUatAuthorized() &&
+    process.env.REAL_DEPLOYED_UAT_ENABLED === "false" &&
+    process.env.REAL_LOCAL_UPLOAD_ENABLED === "true" &&
+    process.env.RAILWAY_ENVIRONMENT_ID == null &&
+    process.env.PGHOST === "::1" &&
+    process.env.PGPORT === "5432" &&
+    process.env.PGDATABASE === "gatecep_trader" &&
+    !process.env.PGSERVICE && !process.env.PGSERVICEFILE && !process.env.PGHOSTADDR &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(process.env.REAL_LOCAL_UPLOAD_OWNER_ID || "") &&
+    pool.options?.host === "::1" && Number(pool.options.port) === 5432 &&
+    pool.options.database === "gatecep_trader" && !pool.options.connectionString &&
+    (
+      (req.method === "POST" && (
+        req.path === "/user-brokers" ||
+        req.path === "/transactions/history/authority" ||
+        req.path === "/transactions/history"
+      )) ||
+      (req.method === "PUT" && req.path === "/user-portfolio/authoritative-snapshot")
+    );
+
   const allowed =
     dashboardReadAllowed ||
     deployedUploadAllowed ||
     localBrokerHistoryReadAllowed ||
     localRealGoalsAllowed ||
-    localRealDNAAllowed;
+    localRealDNAAllowed ||
+    localRealUploadAllowed;
 
   if (!allowed) {
     return res.status(503).json({
@@ -349,7 +374,23 @@ app.use((req, res, next) => {
     return realProductionGrantRequired(
       req,
       res,
-      next
+      localRealUploadAllowed ? () => {
+        const owner = process.env.REAL_LOCAL_UPLOAD_OWNER_ID;
+        const session = req.authSession;
+        const access = req.realAccess;
+        if (
+          req.user?.id !== owner || req.user?.role !== "USER" ||
+          req.user?.status !== "ACTIVE" || !session?.id ||
+          session.userId !== owner || access?.scope !== "REAL_INVESTOR" ||
+          access.userId !== owner || access.sessionId !== session.id
+        ) {
+          return res.status(403).json({
+            ok: false,
+            code: "REAL_LOCAL_UPLOAD_OWNER_REQUIRED"
+          });
+        }
+        return next();
+      } : next
     );
   });
 });

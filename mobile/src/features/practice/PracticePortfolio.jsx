@@ -1,6 +1,7 @@
 import React, {
   useEffect,
   useMemo,
+  useRef,
   useState
 } from "react";
 
@@ -27,6 +28,8 @@ import ConfidenceMeter from "./components/ConfidenceMeter";
 import LessonCard from "./components/LessonCard";
 import PortfolioAllocationCard from "./components/PortfolioAllocationCard";
 import useMarketData from "../../services/markets/useMarketData";
+import { persistentPracticeOmsEnabled } from "../../services/trade/practiceOmsFrontendAdapter";
+import { getPracticeStarterSession, preparePracticeStarter, confirmPracticeStarter } from "../investor/practiceStartupRuntime";
 
 /*
  * ============================================================
@@ -179,6 +182,122 @@ const PRACTICE_SECURITIES = {
  */
 
 export default function PracticePortfolio() {
+  // Never mount the legacy quote calculator/writer during persistent Practice UAT.
+  return persistentPracticeOmsEnabled()
+    ? <ServerPracticePortfolio />
+    : <LegacyPracticePortfolio />;
+}
+
+function ServerPracticePortfolio() {
+  const [plan,setPlan]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const [reload,setReload]=useState(0);
+  const sessionRef=useRef(null);
+  const inFlight=useRef(false);
+
+  useEffect(()=>{
+    let cancelled=false;
+    sessionRef.current=null;
+    setPlan(null);setError(null);setLoading(true);
+    (async()=>{
+      try{
+        const session=await getPracticeStarterSession(()=>cancelled);
+        const state=await preparePracticeStarter(session);
+        if(cancelled)return;
+        if(state.status==="DASHBOARD_READY"||state.status==="FIRST_TIME_CONFIRMATION_REQUIRED"){
+          router.replace("/");
+          return;
+        }
+        if(state.status!=="FIRST_TIME_STARTER_REQUIRED")throw Error("PRACTICE_STARTER_NOT_READY");
+        sessionRef.current=session;
+        setPlan(state.plan);
+      }catch(err){
+        if(!cancelled)setError(err?.code||err?.message||"PRACTICE_STARTER_UNAVAILABLE");
+      }finally{if(!cancelled)setLoading(false);}
+    })();
+    return()=>{cancelled=true;sessionRef.current=null;};
+  },[reload]);
+
+  async function confirm(){
+    const session=sessionRef.current;
+    if(!session||!plan||inFlight.current||error)return;
+    inFlight.current=true;setBusy(true);
+    try{
+      const result=await confirmPracticeStarter(session,plan.planSha256);
+      if(session.isCancelled())return;
+      if(result?.status!=="READY")throw Error("PRACTICE_STARTER_UNAVAILABLE");
+      // The startup authority must restore and verify both records before dashboard.
+      router.replace("/");
+    }catch(err){
+      if(!session.isCancelled())setError(err?.code||err?.message||"PRACTICE_STARTER_UNAVAILABLE");
+    }finally{
+      inFlight.current=false;
+      if(!session.isCancelled())setBusy(false);
+    }
+  }
+  if(loading)return <View style={styles.centerScreen}>
+    <ActivityIndicator size="large" />
+    <Text style={styles.loadingTitle}>Coach G is preparing your verified Practice plan...</Text>
+  </View>;
+  const messages={
+    PRACTICE_STARTER_NOT_ENABLED:"First-time Practice setup is not enabled for this account in the local persistence UAT.",
+    PRACTICE_STARTER_PREVIEW_CHANGED:"The verified plan changed. Review the current plan before confirming.",
+    PRACTICE_STARTER_COMMIT_UNCONFIRMED:"The server could not confirm the result. Reload to restore status before taking another action.",
+    PRACTICE_DNA_RECOVERY_REQUIRED:"Existing Practice evidence was found. No replacement portfolio has been created.",
+    PRACTICE_STARTER_PARTIAL_STATE:"The server found incomplete Practice records. No replacement has been created."
+  };
+  return <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <Text style={styles.eyebrow}>Practice Investing</Text>
+    <Text style={styles.title}>Let's build your first portfolio.</Text>
+    <Text style={styles.subtitle}>This is a virtual portfolio. No real money will be invested and no broker order will be placed.</Text>
+    {error&&<CoachInsightCard>{messages[error]||"The server could not verify the Practice starter. Reload the plan or return to startup."}</CoachInsightCard>}
+    {plan&&<>
+      <CoachInsightCard>
+        Based on your Investor DNA, Coach G prepared this Practice plan for a {String(plan.investorType).toLowerCase()} with a {String(plan.riskProfile).toLowerCase()} comfort profile.
+      </CoachInsightCard>
+      <View style={styles.summaryCard}>
+        <Metric label="Starting Amount" value={`KES ${money(plan.startingAmount)}`} />
+        <Metric label="Estimated Invested" value={`KES ${money(plan.investedAmount)}`} />
+        <Metric label="Available Cash" value={`KES ${money(plan.availableCash)}`} />
+        <Metric label="Investor Type" value={plan.investorType} />
+      </View>
+      <Text style={styles.subtitle}>Verified end-of-day prices: {plan.quoteAsOf}. Your planning amount and virtual starting capital are separate.</Text>
+      <LessonCard title="Why diversification matters"
+        summary="Spreading investments across different businesses may reduce concentration risk."
+        duration="90 sec" onPress={()=>Alert.alert("Diversification","Diversification cannot remove all investment risk.")} />
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Your Practice Allocation</Text>
+        {plan.allocations.map(a=><PortfolioAllocationCard key={a.name} name={a.name}
+          weight={a.weight} amount={a.amount} reason={ALLOCATION_REASONS[a.name]} />)}
+        <Text style={styles.sectionTitle}>Proposed holdings</Text>
+        {plan.holdings.map(h=><View key={h.symbol} style={styles.summaryCard}>
+          <Text style={styles.sectionTitle}>{h.symbol} — {h.name}</Text>
+          <Metric label="Quantity" value={String(h.quantity)} />
+          <Metric label="Verified price" value={`KES ${money(Number(h.marketPrice))}`} />
+          <Metric label="Amount" value={`KES ${money(h.marketValue)}`} />
+          <Text style={styles.subtitle}>{h.reason}</Text>
+        </View>)}
+        {plan.missingSymbols.length>0&&<Text style={styles.subtitle}>No verified price: {plan.missingSymbols.join(", ")}. Unallocated money remains virtual cash.</Text>}
+        {plan.unaffordableSymbols.length>0&&<Text style={styles.subtitle}>Insufficient whole-share allocation: {plan.unaffordableSymbols.join(", ")}.</Text>}
+      </View>
+      <ConfidenceMeter level={2} maxLevel={8} label="Building Your Foundation" />
+      <Pressable style={[styles.primary,(busy||error)&&styles.buttonDisabled]}
+        disabled={busy||!!error} onPress={confirm} accessibilityRole="button">
+        {busy?<ActivityIndicator />:<Text style={styles.primaryText}>Build My Practice Portfolio</Text>}
+      </Pressable>
+    </>}
+    {error&&<Pressable style={styles.secondary} disabled={busy} onPress={()=>setReload(v=>v+1)}>
+      <Text style={styles.secondaryText}>Reload Verified Practice Plan</Text>
+    </Pressable>}
+    <Pressable style={styles.secondary} disabled={busy} onPress={()=>router.replace("/")}>
+      <Text style={styles.secondaryText}>Return to Investor Journey</Text>
+    </Pressable>
+  </ScrollView>;
+}
+
+function LegacyPracticePortfolio() {
   const marketData = useMarketData();
   const marketRows = Array.isArray(marketData?.rows)
     ? marketData.rows

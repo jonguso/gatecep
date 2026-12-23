@@ -5,6 +5,7 @@ import {
 import { assertActiveInvestor } from "../investor-profile/investorAccountAuthorization.policy.js";
 import { v4 as uuid } from "uuid";
 import { pool } from "../../database/db.js";
+import { ensureLocalFirstRealBrokerProfile } from "./localFirstRealBrokerProfile.js";
 
 import {
   normalizeBroker
@@ -60,7 +61,7 @@ export async function registerInvestorBroker({
     await client.query("BEGIN");
     await assertActiveInvestor(client, userId);
 
-    const profile = await client.query(
+    const readProfile = () => client.query(
       `
       SELECT
         cds_number AS "cdsNumber",
@@ -72,6 +73,12 @@ export async function registerInvestorBroker({
       [userId]
     );
 
+    let profile = await readProfile();
+    if (profile.rows.length === 0 &&
+        await ensureLocalFirstRealBrokerProfile({ client, pool, userId })) {
+      profile = await readProfile();
+    }
+
     if (profile.rows.length !== 1) {
       throw registrationError(
         "INVESTOR_PROFILE_REQUIRED",
@@ -82,7 +89,7 @@ export async function registerInvestorBroker({
 
     const existing = await client.query(
       `
-      SELECT broker, cds_number AS "cdsNumber"
+      SELECT broker, cds_number AS "cdsNumber", client_number AS "clientNumber"
       FROM public.user_broker_links
       WHERE user_id = $1
       FOR UPDATE
@@ -97,6 +104,20 @@ export async function registerInvestorBroker({
         .filter(row => isRealBrokerEligible(row.broker))
         .map(row => row.cdsNumber)
     });
+
+    // The profile row is already locked FOR UPDATE. The former two-column
+    // conflict target enforced one registered identity per canonical broker
+    // on this route. Preserve that behavior explicitly before using the
+    // database's actual four-column account identity constraint.
+    const sameBroker = existing.rows.filter(row => row.broker === canonicalBroker);
+    if (sameBroker.length > 1 || sameBroker.some(row =>
+      row.clientNumber !== canonicalClient || row.cdsNumber !== decision.cdsNumber
+    )) {
+      throw registrationError(
+        "BROKER_LINK_IDENTITY_CONFLICT",
+        "An existing broker account has different identity details."
+      );
+    }
 
     if (!profile.rows[0].cdsNumber) {
       await client.query(
@@ -126,7 +147,7 @@ export async function registerInvestorBroker({
         updated_at
       )
       VALUES ($1,$2,$3,$4,$5,'ACTIVE',NOW(),NOW())
-      ON CONFLICT (user_id, broker)
+      ON CONFLICT (user_id, broker, client_number, cds_number)
       DO UPDATE SET
         status = 'ACTIVE',
         updated_at = NOW()

@@ -2,6 +2,8 @@ import { useState } from "react";
 import { router } from "expo-router";
 
 import { createInvestorDNA } from "../../investor-dna/api/investorDNAApi";
+import { persistentPracticeOmsEnabled } from "../../../services/trade/practiceOmsFrontendAdapter";
+import { completeServerPracticeWelcome } from "../../investor/practiceStartupRuntime";
 import {
   userGetItem,
   userSetItem
@@ -128,9 +130,10 @@ export function useWelcomeJourney() {
   try {
     setLoading(true);
 
-    const data = await createInvestorDNA(
-      toDNAApiPayload()
-    );
+    const authoritativeStarter = persistentPracticeOmsEnabled();
+    const data = authoritativeStarter
+      ? await completeServerPracticeWelcome(toDNAApiPayload())
+      : await createInvestorDNA(toDNAApiPayload());
 
     // The persistent endpoint can return an existing authoritative record.
     // Do not reset flags or replay starter-plan creation in that case.
@@ -159,7 +162,7 @@ export function useWelcomeJourney() {
      * canonical user-scoped investorProfile. The Welcome
      * Journey must extend that record, never replace it.
      */
-    const existingProfileRaw =
+    const existingProfileRaw = authoritativeStarter ? null :
       await userGetItem(
         "investorProfile"
       );
@@ -186,11 +189,13 @@ export function useWelcomeJourney() {
         : {};
 
     const firstName =
+      (authoritativeStarter ? data.identity?.firstName : null) ||
       existingProfile?.firstName ||
       existingNestedProfile?.firstName ||
       null;
 
     const lastName =
+      (authoritativeStarter ? data.identity?.lastName : null) ||
       existingProfile?.lastName ||
       existingNestedProfile?.lastName ||
       null;
@@ -248,6 +253,14 @@ export function useWelcomeJourney() {
       coachG: data.coachG
     };
 
+    if (authoritativeStarter) {
+      // Render the existing Wealth Blueprint without writing shared context.
+      // Startup will restore the scoped DNA and both server records after confirmation.
+      setResult(saved);
+      setStep(7);
+      return;
+    }
+
     await userSetItem(
       "investorProfile",
       JSON.stringify(saved)
@@ -288,10 +301,18 @@ export function useWelcomeJourney() {
 }
 
   function goToStarterPlan() {
+    if (persistentPracticeOmsEnabled()) {
+      router.replace("/");
+      return;
+    }
     router.push("/starter-plan");
   }
 
   function goToDashboard() {
+    if (persistentPracticeOmsEnabled()) {
+      router.replace("/");
+      return;
+    }
     router.replace("/(tabs)/dashboard");
   }
 
