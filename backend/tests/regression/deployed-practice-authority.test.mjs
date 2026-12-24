@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {readFileSync} from "node:fs";
+import {validateStarterStatus} from "../../../mobile/src/features/investor/practiceStarterClient.js";
 import {assertDeployedPracticeEnabled,assertNewPracticeOwner} from "../../src/modules/auth/deployedPracticePolicy.js";
 import {createLocalPracticeDNAQuery,createPracticeDNAHandlers} from "../../src/modules/investor-dna/localPracticeDNA.http.js";
 import {createPersistentPracticeInvestorDNA} from "../../src/modules/investor-dna/investorDNA.persistentPractice.candidate.js";
@@ -247,6 +248,81 @@ test("approved EOD starter confirms one persistent virtual opening balance and r
   assert.equal(f.db.state.state_origin,"SERVER_INITIALIZED");
   assert.equal(f.db.oms.execution_raw,null);
 });
+// Exercise the real HTTP response contract, not a hand-built frontend preview.
+// The existing fake pool is confined to this regression; no database is contacted.
+async function starterHttpResponse(f,method="GET",body){
+  const handlers=createPracticeStarterHandlers({starter:f.starter});
+  let statusCode,payload;
+  const res={set(){return this;},status(v){statusCode=v;return this;},
+    json(v){payload=JSON.parse(JSON.stringify(v));return this;}};
+  await handlers[method==="GET"?"get":"post"]({method,user:{id:owner,role:"USER"},
+    params:{userId:owner},query:{},body},res);
+  assert.equal(statusCode,200);
+  return payload;
+}
+function verifiedEodFixture(options){
+  const f=fixture(options);
+  f.env.PRACTICE_DEPLOYED_QUOTE_PROVIDER=verifiedEodProvider;
+  f.quotes=projectVerifiedPracticeStarterQuotes(verifiedEodCache(),f.env,verifiedEodNow);
+  return f;
+}
+test("approved EOD HTTP preview validates in deployed frontend and confirms exactly one server-owned starter",async()=>{
+  const f=verifiedEodFixture({hasDna:false});
+  const welcome=await starterHttpResponse(f);
+  assert.equal(validateStarterStatus(welcome,owner,{deployed:true}).status,"WELCOME_REQUIRED");
+  assert.equal((await f.dnaService.createIfAbsent(owner,answers)).created,true);
+  const response=await starterHttpResponse(f);
+  assert.equal(response.status,"STARTER_REQUIRED");
+  assert.equal(response.plan.quoteSource,"DEPLOYED_VERIFIED_MARKET");
+  assert.equal(response.plan.quoteProvider,verifiedEodProvider);
+  assert.equal(validateStarterStatus(response,owner,{deployed:true}),response);
+  assert.equal(response.plan.startingAmount,10000);
+  assert.equal(Math.round((response.plan.availableCash+response.plan.investedAmount)*100),1000000);
+  const body=confirmation(response.plan);
+  const ready=validateStarterStatus(await starterHttpResponse(f,"POST",body),owner,{deployed:true});
+  assert.equal(ready.status,"READY");assert.equal(ready.created,true);
+  const saved=structuredClone(f.db);
+  const retry=validateStarterStatus(await starterHttpResponse(f,"POST",body),owner,{deployed:true});
+  assert.equal(retry.status,"READY");assert.equal(retry.created,false);
+  assert.equal(validateStarterStatus(await starterHttpResponse(f),owner,{deployed:true}).status,"READY");
+  assert.deepEqual(f.db,saved);assert.equal(f.commits,2);
+});
+test("frontend compatibility exception rejects every other test/local provider and the local source in deployed mode",async()=>{
+  const f=verifiedEodFixture(),response=await starterHttpResponse(f);
+  for(const quoteProvider of [undefined,null,"","local_verified_eod","LOCAL_OTHER","LOCAL_VERIFIED_EOD_TEST",
+    "LOCAL_VERIFIED_EOD_EXTRA","LOCAL_VERIFIED_EOD ","MOCK_MARKET","DEMO_MARKET","TEST_MARKET",
+    "UNKNOWN","SYNTHETIC_MARKET","NSE VERIFIED"]){
+    assert.throws(()=>validateStarterStatus({...response,plan:{...response.plan,quoteProvider}},owner,{deployed:true}),/PRACTICE_STARTER_PREVIEW_INVALID/);
+  }
+  assert.throws(()=>validateStarterStatus({...response,plan:{...response.plan,quoteSource:"LOCAL_VERIFIED_EOD"}},owner,{deployed:true}),/PREVIEW_INVALID/);
+  assert.throws(()=>validateStarterStatus(response,owner),/PREVIEW_INVALID/);
+  assert.equal(f.commits,0);assert.equal(f.db.state,null);assert.equal(f.db.oms,null);
+});
+test("existing approved deployed and local provider contracts remain distinct",async()=>{
+  const f=fixture();
+  f.quotes=projectVerifiedPracticeStarterQuotes({...verifiedEodCache(),provider:"NSE_VERIFIED"},f.env,verifiedEodNow);
+  const response=await starterHttpResponse(f);
+  assert.equal(response.plan.quoteProvider,"NSE_VERIFIED");
+  assert.equal(validateStarterStatus(response,owner,{deployed:true}),response);
+  const localEnv={...verifiedEodEnv,PRACTICE_DEPLOYED_PERSISTENCE_ENABLED:"false"};
+  const localPlan=buildPracticeStarterPreview(owner,record,projectVerifiedPracticeStarterQuotes(verifiedEodCache(),localEnv,verifiedEodNow));
+  const localResponse={...response,plan:localPlan};
+  assert.equal(localPlan.quoteSource,"LOCAL_VERIFIED_EOD");
+  assert.equal(validateStarterStatus(localResponse,owner),localResponse);
+  assert.throws(()=>validateStarterStatus(localResponse,owner,{deployed:true}),/PREVIEW_INVALID/);
+});
+test("approved EOD response retains frontend identity, scope, digest, date, capital and holdings checks",async()=>{
+  const f=verifiedEodFixture(),response=await starterHttpResponse(f),p=response.plan;
+  for(const patch of [{ownerId:other},{productScope:"REAL"},{brokerId:"REAL"},{dnaId:"DNA-"+other},
+    {planVersion:2},{planSha256:"not-a-digest"},{quoteAsOf:"2026-02-30"},{startingAmount:20000},
+    {availableCash:p.availableCash+1},{holdings:[]},{holdings:[...p.holdings,p.holdings[0]]},
+    {holdings:p.holdings.map(h=>({...h,isPractice:false}))}]){
+    assert.throws(()=>validateStarterStatus({...response,plan:{...p,...patch}},owner,{deployed:true}),/PRACTICE_STARTER_PREVIEW_INVALID/);
+  }
+  assert.throws(()=>validateStarterStatus({...response,ownerId:other},owner,{deployed:true}),/PRACTICE_STARTER_RESPONSE_INVALID/);
+  assert.equal(f.commits,0);
+});
+
 test("older missing investor, ADMIN, partial state and held starter never create DNA or portfolio",async()=>{
   const f=fixture({hasDna:false});f.auth.account_created_at="2019-12-31T00:00:00Z";
   await assert.rejects(f.starter.status(owner),/LEGACY_RECOVERY_REQUIRED/);

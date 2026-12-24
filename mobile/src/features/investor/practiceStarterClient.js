@@ -27,7 +27,9 @@ export function validateStarterStatus(data,owner,{deployed=false}={}){
       p.dnaId==="DNA-"+owner&&sha.test(p.planSha256||"")&&
       (deployed?(p.quoteSource==="DEPLOYED_VERIFIED_MARKET"&&typeof p.quoteProvider==="string"&&
         /^[A-Z][A-Z0-9_-]{1,63}$/.test(p.quoteProvider)&&
-        !/(?:LOCAL|MOCK|DEMO|TEST|UNKNOWN|SYNTHETIC)/.test(p.quoteProvider)&&
+        // Temporary deployed UAT compatibility with the server-verified EOD cache.
+        // A dedicated production provider is a separate milestone; other test/local names stay denied.
+        (p.quoteProvider==="LOCAL_VERIFIED_EOD"||!/(?:LOCAL|MOCK|DEMO|TEST|UNKNOWN|SYNTHETIC)/.test(p.quoteProvider))&&
         typeof p.quoteAsOf==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(p.quoteAsOf)&&Number.isFinite(Date.parse(p.quoteAsOf))&&
         new Date(p.quoteAsOf).toISOString().slice(0,10)===p.quoteAsOf):p.quoteSource==="LOCAL_VERIFIED_EOD")&&
       typeof p.quoteAsOf==="string"&&p.startingAmount===10000&&cents(p.investedAmount)&&cents(p.availableCash)&&
