@@ -1,5 +1,7 @@
 // Prepared local-only atomic OMS + six-record Practice settlement boundary.
 // Derived from localPracticeStateTransaction; no changes to the existing funding writer.
+import {deployedPractice,assertDeployedPracticeEnabled,checkDeployedPracticeAddresses,
+  checkDeployedPracticeTarget,recheckPracticeRuntime} from "../auth/deployedPracticePolicy.js";
 import { lookup as resolveHost } from "node:dns/promises";
 import { isDeepStrictEqual } from "node:util";
 import {decodePracticeOmsRow,practiceOmsDigest} from "./practiceOmsState.repository.candidate.js";
@@ -36,6 +38,7 @@ function fail(code) {
   throw error;
 }
 function localOnly(env,pool) {
+  if(deployedPractice(env))return assertDeployedPracticeEnabled(env,pool);
   if (env.PRACTICE_LOCAL_OMS_MUTATION_ENABLED!=="true" || env.PRACTICE_LOCAL_STATE_MUTATION_ENABLED!=="true" ||
       env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
       env.REAL_DEPLOYED_UAT_ENABLED==="true" || env.RAILWAY_ENVIRONMENT!=null ||
@@ -109,9 +112,11 @@ export function createLocalPracticeOmsSettlementTransaction({pool,env=process.en
         typeof expectedOmsSha256!=="string" || !digestPattern.test(expectedOmsSha256))
       fail("PRACTICE_OMS_MUTATION_CONTRACT_REQUIRED");
     const operation=validateOmsCommand(command);
+    const deployed=deployedPractice(env);
     const host=localOnly(env,pool);
     const addresses=await lookup(host,{all:true});
-    if (!Array.isArray(addresses) || addresses.length===0 ||
+    if(deployed)checkDeployedPracticeAddresses(addresses);
+    else if (!Array.isArray(addresses) || addresses.length===0 ||
         addresses.some(row=>!loopback.has(row.address)))
       fail("PRACTICE_STATE_MUTATION_LOCAL_ONLY");
     const client=await pool.connect();
@@ -126,7 +131,8 @@ export function createLocalPracticeOmsSettlementTransaction({pool,env=process.en
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`);
       const target=identity.rows?.[0];
-      if (identity.rows?.length!==1 || target.database_name!=="gatecep_trader" ||
+      if(deployed)checkDeployedPracticeTarget(identity.rows,addresses,true);
+      else if (identity.rows?.length!==1 || target.database_name!=="gatecep_trader" ||
           target.server_port!==5432 || target.read_only!=="off" ||
           !addresses.some(a=>a.address===target.server_address))
         fail("PRACTICE_STATE_MUTATION_LOCAL_ONLY");
@@ -171,7 +177,7 @@ export function createLocalPracticeOmsSettlementTransaction({pool,env=process.en
       const stateChanged=PRACTICE_STATE_KEYS.some(key=>next[key]!==current.snapshot[key]);
       const omsChanged=proposed.executionRaw!==oms.executionRaw;
       let confirmedState=current,confirmedOms=oms;
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       if (!stateChanged && !omsChanged) return Object.freeze({changed:false,state:current,oms});
       if(stateChanged){
         if (digest===current.sha256 || current.stateRevision>=Number.MAX_SAFE_INTEGER)
@@ -190,7 +196,7 @@ export function createLocalPracticeOmsSettlementTransaction({pool,env=process.en
             PRACTICE_STATE_KEYS.some(key=>confirmed[key]!==next[key])) fail("PRACTICE_STATE_MUTATION_RESULT_INVALID");
         confirmedState=Object.freeze({...current,stateRevision:current.stateRevision+1,snapshot:confirmed,sha256:digest});
       }
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       if(omsChanged){
         if(omsDigest===oms.sha256||oms.omsRevision>=Number.MAX_SAFE_INTEGER) fail("PRACTICE_OMS_MUTATION_REVISION_INVALID");
         const result=await client.query(omsUpdate,[ownerId,oms.omsRevision,oms.sha256,proposed.executionRaw,omsDigest]);
@@ -199,7 +205,7 @@ export function createLocalPracticeOmsSettlementTransaction({pool,env=process.en
         if(confirmedOms.omsRevision!==oms.omsRevision+1||confirmedOms.executionRaw!==proposed.executionRaw||
           confirmedOms.sha256!==omsDigest) fail("PRACTICE_OMS_MUTATION_RESULT_INVALID");
       }
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       commitAttempted=true;
       try { await client.query("COMMIT"); }
       catch { fail("PRACTICE_STATE_COMMIT_UNCONFIRMED"); }

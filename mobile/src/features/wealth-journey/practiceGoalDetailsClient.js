@@ -1,3 +1,4 @@
+import {deployedPracticeRequested,assertDeployedInvestorWeb} from "../../config/deployedInvestorWebPolicy.js";
 // No browser goal storage. Each list/open reads the authenticated Practice API.
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const goalIdPattern=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -40,6 +41,7 @@ function checkedGoal(g){
     priority:"MEDIUM",source:"SERVER_PRACTICE_GOALS",revision:g.revision,updatedAt:g.updatedAt};
 }
 function baseUrl(value){
+  if(deployedPracticeRequested())return assertDeployedInvestorWeb(value,"PRACTICE");
   let u;try{u=new URL(value);}catch{fail("PRACTICE_GOALS_LOCAL_ONLY");}
   require(["http://127.0.0.1:4000","http://localhost:4000"].includes(u.origin)&&
     u.pathname==="/"&&!u.search&&!u.hash&&!u.username&&!u.password,"PRACTICE_GOALS_LOCAL_ONLY");

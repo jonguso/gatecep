@@ -1,3 +1,4 @@
+import {deployedPracticeRequested} from "../../config/deployedInvestorWebPolicy.js";
 // Local UAT client-side defense in depth; the backend remains authoritative.
 // This policy covers cooperating legacy storage writers, not arbitrary raw
 // browser writes. Trusted server response/cache coordinators have separate adapters.
@@ -15,8 +16,14 @@ export function legacyPracticeKeyHeld(exactKey, runtime) {
   const match = typeof exactKey === "string" && /^gatecep:([^:]+):([^:]+)$/.exec(exactKey);
   if (!match || !protectedKeys.has(match[2])) return false;
   const origin = runtime ? runtime.origin : globalThis.location?.origin;
-  if (!localOrigins.has(origin)) return false;
-  const enabled = runtime ? runtime.enabled : process.env.EXPO_PUBLIC_PRACTICE_LOCAL_OMS_ENABLED === "true";
+  // Hold every cooperating financial writer when deployed persistence is
+  // requested, even if runtime validation fails or native is not yet supported.
+  if (runtime ? runtime.deployed===true : deployedPracticeRequested()) return true;
+  const local=localOrigins.has(origin);
+  // A prior authoritative cache must never reopen legacy writes on HTTPS
+  // after an activation rollback. No owner-independent migration.
+  if (!local && !(typeof origin==="string"&&origin.startsWith("https://"))) return false;
+  const enabled = local && (runtime ? runtime.enabled : process.env.EXPO_PUBLIC_PRACTICE_LOCAL_OMS_ENABLED === "true");
   if (enabled) return true;
   // Do not reopen financial cache writers after an OMS-enabled browser is
   // restarted without its opt-in flag. A blank/corrupt marker is still evidence.

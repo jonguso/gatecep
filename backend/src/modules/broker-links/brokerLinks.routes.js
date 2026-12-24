@@ -34,7 +34,15 @@ router.get("/", authRequired, requireRole("USER"), async (req, res) => {
 
 router.post("/", authRequired, requireRole("USER"), async (req, res) => {
   try {
-    const broker = await addBrokerLink(req.user.id, req.body);
+    // Pass only the server-bound request context, never authority from the JSON body.
+    const access = req.realAccess;
+    const session = req.authSession;
+    const realAuthority = access?.userId === req.user.id &&
+      access.scope === "REAL_INVESTOR" && session?.userId === req.user.id &&
+      access.sessionId === session.id
+      ? { userId: req.user.id, scope: access.scope, sessionId: session.id, token: req.get("X-Real-Grant") }
+      : null;
+    const broker = await addBrokerLink(req.user.id, req.body, realAuthority);
 
     res.json({
       ok: true,

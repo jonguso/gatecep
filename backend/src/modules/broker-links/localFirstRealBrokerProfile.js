@@ -46,27 +46,7 @@ export async function ensureLocalFirstRealBrokerProfile({client, pool, userId, e
       FOR SHARE OF u,e`, [userId])).rows;
     if (authority.length !== 1 || authority[0].owner_id !== userId) fail("REAL_FIRST_PROFILE_ENTITLEMENT_REQUIRED");
 
-    const record = await createRealDNARepository({query:(sql,args)=>client.query(sql,args)}).read(userId);
-    const dna = record.dna;
-    if (record.ownerId !== userId || record.productScope !== "REAL" || record.status !== "READY" ||
-        dna?.productScope !== "REAL" || dna.userId !== userId ||
-        dna.confirmationSource !== "INVESTOR_QUESTIONNAIRE" ||
-        !Object.hasOwn(dna,"startingCapital")) fail("REAL_FIRST_PROFILE_CONFIRMED_DNA_REQUIRED");
-
-    // goal and risk are mandatory in the existing compatibility schema. All mapped
-    // values come from the validated REAL record, not Practice, request fields or defaults.
-    // Starting capital and contribution amount remain in scoped DNA, not cash or holdings.
-    // No CDS evidence is claimed: the original broker transaction sets UNVERIFIED CDS;
-    // only accepted paired documents can subsequently verify it.
-    await client.query(`INSERT INTO public.investor_profiles
-      (id,user_id,goal,risk,experience,time_horizon,contribution,investor_type,
-       cds_number,cds_verification_status,cds_verified_at,created_at,updated_at)
-      SELECT $1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,NULL,'UNVERIFIED',NULL,NOW(),NOW()
-      WHERE NOT EXISTS (SELECT 1 FROM public.user_broker_links WHERE user_id=$2::uuid)
-        AND NOT EXISTS (SELECT 1 FROM public.user_portfolios WHERE user_id=$2::uuid)
-        AND NOT EXISTS (SELECT 1 FROM public.user_cash_balances WHERE user_id=$2::uuid)
-      ON CONFLICT (user_id) DO NOTHING`,
-      [randomUUID(),userId,dna.goal,dna.riskProfile,dna.experience,dna.timeHorizon,dna.contribution,dna.investorType]);
+    await createFirstRealCompatibilityProfile({client,userId});
     // Caller re-reads under FOR UPDATE. On a concurrent insert, the winner is
     // retained; no data from existing investor_profiles can be replaced here.
     return true;
@@ -74,4 +54,29 @@ export async function ensureLocalFirstRealBrokerProfile({client, pool, userId, e
     if (typeof error?.code === "string" && /^REAL_FIRST_PROFILE_[A-Z_]+$/.test(error.code)) throw error;
     fail("REAL_FIRST_PROFILE_UNAVAILABLE");
   }
+}
+
+// Only call after target and persisted authority checks, inside the broker transaction.
+export async function createFirstRealCompatibilityProfile({client,userId}) {
+  const record = await createRealDNARepository({query:(sql,args)=>client.query(sql,args)}).read(userId);
+  const dna = record.dna;
+  if (record.ownerId !== userId || record.productScope !== "REAL" || record.status !== "READY" ||
+      dna?.productScope !== "REAL" || dna.userId !== userId ||
+      dna.confirmationSource !== "INVESTOR_QUESTIONNAIRE" ||
+      !Object.hasOwn(dna,"startingCapital")) fail("REAL_FIRST_PROFILE_CONFIRMED_DNA_REQUIRED");
+
+  // goal and risk are mandatory in the existing compatibility schema. All mapped
+  // values come from the validated REAL record, not Practice, request fields or defaults.
+  // Starting capital and contribution amount remain in scoped DNA, not cash or holdings.
+  // No CDS evidence is claimed: the original broker transaction sets UNVERIFIED CDS;
+  // only accepted paired documents can subsequently verify it.
+  await client.query(`INSERT INTO public.investor_profiles
+    (id,user_id,goal,risk,experience,time_horizon,contribution,investor_type,
+     cds_number,cds_verification_status,cds_verified_at,created_at,updated_at)
+    SELECT $1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,NULL,'UNVERIFIED',NULL,NOW(),NOW()
+    WHERE NOT EXISTS (SELECT 1 FROM public.user_broker_links WHERE user_id=$2::uuid)
+      AND NOT EXISTS (SELECT 1 FROM public.user_portfolios WHERE user_id=$2::uuid)
+      AND NOT EXISTS (SELECT 1 FROM public.user_cash_balances WHERE user_id=$2::uuid)
+    ON CONFLICT (user_id) DO NOTHING`,
+    [randomUUID(),userId,dna.goal,dna.riskProfile,dna.experience,dna.timeHorizon,dna.contribution,dna.investorType]);
 }

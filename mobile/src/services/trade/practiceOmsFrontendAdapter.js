@@ -1,3 +1,4 @@
+import {deployedPracticeRequested} from "../../config/deployedInvestorWebPolicy.js";
 // Local UAT server-backed Practice OMS facade. Existing screens retain their
 // normalized execution shape. All settlement happens in one server command.
 const review=new Set(["DRAFT","REVIEW","PENDING"]);
@@ -13,8 +14,8 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const expected=b=>({expectedRevision:b.state.stateRevision,expectedSha256:b.state.sha256,
   expectedOmsRevision:b.oms.omsRevision,expectedOmsSha256:b.oms.sha256});
 export function persistentPracticeOmsEnabled(){
-  return process.env.EXPO_PUBLIC_PRACTICE_LOCAL_OMS_ENABLED==="true"&&
-    ["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin);
+  return deployedPracticeRequested()||(process.env.EXPO_PUBLIC_PRACTICE_LOCAL_OMS_ENABLED==="true"&&
+    ["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin));
 }
 export function holdLegacyPracticeOmsWriter(){
   if(persistentPracticeOmsEnabled())fail("PRACTICE_OMS_LEGACY_WRITER_HELD");

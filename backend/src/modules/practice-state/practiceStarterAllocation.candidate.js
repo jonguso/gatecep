@@ -40,7 +40,8 @@ export function buildPracticeStarterPreview(owner,record,quotes){
   check(blueprint?.riskProfile===dna.riskProfile&&Number.isInteger(equity)&&equity>=0&&equity<=100&&
     Number.isInteger(income)&&income>=0&&income<=100&&equity+income>0&&equity+income<=100,
     "PRACTICE_STARTER_BLUEPRINT_INVALID");
-  check(quotes?.source==="LOCAL_VERIFIED_EOD"&&typeof quotes.asOf==="string"&&
+  check((quotes?.source==="LOCAL_VERIFIED_EOD"||
+    (quotes?.source==="DEPLOYED_VERIFIED_MARKET"&&typeof quotes.provider==="string"&&/^[A-Z][A-Z0-9_-]{1,63}$/.test(quotes.provider)))&&typeof quotes.asOf==="string"&&
     /^\d{4}-\d{2}-\d{2}(?:T.*Z)?$/.test(quotes.asOf)&&Number.isFinite(Date.parse(quotes.asOf))&&
     Array.isArray(quotes.rows)&&quotes.rows.length>0&&quotes.rows.length<=5000,
     "PRACTICE_STARTER_QUOTES_UNAVAILABLE");
@@ -83,6 +84,7 @@ export function buildPracticeStarterPreview(owner,record,quotes){
   const plan={ownerId:owner,productScope:"PRACTICE",brokerId:"GDB",planVersion:1,
     dnaId:dna.id,dnaUpdatedAt:dna.updatedAt,investorPlanningAmount:dna.amount,investorType:dna.investorType,
     riskProfile:dna.riskProfile,quoteSource:quotes.source,quoteAsOf:quotes.asOf,
+    ...(quotes.source==="DEPLOYED_VERIFIED_MARKET"?{quoteProvider:quotes.provider}:{}),
     startingAmount:money(CAPITAL_CENTS),investedAmount:money(investedCents),
     availableCash:money(CAPITAL_CENTS-investedCents),allocations,
     holdings:[...holdings.values()],missingSymbols:[...missing],unaffordableSymbols:[...unaffordable]};

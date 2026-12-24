@@ -1,5 +1,7 @@
 // Local UAT only. Read the authenticated investor's PRACTICE snapshot.
 // This module has no import/capture, create, update, delete or REAL authority.
+import {deployedPractice,assertDeployedPracticeEnabled,checkDeployedPracticeAddresses,
+  checkDeployedPracticeTarget,recheckPracticeRuntime} from "../auth/deployedPracticePolicy.js";
 import { lookup as resolveHost } from "node:dns/promises";
 import { createPracticeAccountStateRepository } from "./practiceAccountState.repository.candidate.js";
 
@@ -12,6 +14,7 @@ function fail(code) {
   throw error;
 }
 function localOnly(env,pool) {
+  if(deployedPractice(env))return assertDeployedPracticeEnabled(env,pool);
   if (env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
       env.REAL_DEPLOYED_UAT_ENABLED==="true" || env.RAILWAY_ENVIRONMENT!=null ||
       env.RAILWAY_PROJECT_ID!=null || env.RAILWAY_ENVIRONMENT_ID!=null ||
@@ -31,9 +34,11 @@ const normalized=sql=>sql.trim().replace(/\s+/g," ");
 export function createLocalPracticeAccountStateReader({pool,env=process.env,lookup=resolveHost}) {
   return async function read(owner) {
     if (typeof owner!=="string" || !uuid.test(owner)) fail("PRACTICE_STATE_OWNER_REQUIRED");
+    const deployed=deployedPractice(env);
     const host=localOnly(env,pool);
     const addresses=await lookup(host,{all:true});
-    if (!Array.isArray(addresses) || !addresses.length || addresses.some(r=>!loopback.has(r.address)))
+    if(deployed)checkDeployedPracticeAddresses(addresses);
+    else if (!Array.isArray(addresses) || !addresses.length || addresses.some(r=>!loopback.has(r.address)))
       fail("PRACTICE_STATE_LOCAL_DATABASE_REQUIRED");
     const client=await pool.connect();
     let began=false, discard=true;
@@ -44,7 +49,8 @@ export function createLocalPracticeAccountStateReader({pool,env=process.env,look
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`);
       const target=identity.rows?.[0];
-      if (identity.rows?.length!==1 || target.database_name!=="gatecep_trader" ||
+      if(deployed)checkDeployedPracticeTarget(identity.rows,addresses,false);
+      else if (identity.rows?.length!==1 || target.database_name!=="gatecep_trader" ||
           target.server_port!==5432 || target.read_only!=="on" ||
           !addresses.some(a=>a.address===target.server_address))
         fail("PRACTICE_STATE_LOCAL_DATABASE_REQUIRED");
@@ -71,7 +77,7 @@ export function createLocalPracticeAccountStateReader({pool,env=process.env,look
       // Verify the repository digest and scope before releasing any snapshot.
       const result=await repository.read(owner);
       // Recheck the runtime interlock before returning any data.
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       return result;
     } finally {
       try {

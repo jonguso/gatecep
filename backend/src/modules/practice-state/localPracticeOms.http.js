@@ -1,5 +1,7 @@
 // Authenticated local Practice only. No capture/creation of database rows and
 // no generic snapshot replacement. Commands name existing simulation intent.
+import {deployedPractice,assertDeployedPracticeEnabled,checkDeployedPracticeAddresses,
+  checkDeployedPracticeTarget,recheckPracticeRuntime} from "../auth/deployedPracticePolicy.js";
 import {lookup as resolveHost} from "node:dns/promises";
 import {createLocalPracticeOmsSettlementTransaction} from "./localPracticeOmsSettlementTransaction.candidate.js";
 import {createPracticeAccountStateRepository, validatePracticeSnapshot, practiceSnapshotDigest} from "./practiceAccountState.repository.candidate.js";
@@ -14,6 +16,7 @@ const hosts=new Set(["localhost","127.0.0.1","::1"]);
 const loopback=new Set(["127.0.0.1","::1"]);
 function fail(code){const error=new Error(code);error.code=code;throw error;}
 function localOnly(env,pool){
+  if(deployedPractice(env))return assertDeployedPracticeEnabled(env,pool);
   assertLocalFundingEnabled(env);
   if(env.PRACTICE_LOCAL_OMS_MUTATION_ENABLED!=="true")fail("PRACTICE_OMS_LOCAL_ONLY");
   if(!pool)return;
@@ -29,9 +32,11 @@ const normalized=sql=>sql.trim().replace(/\s+/g," ");
 export function createLocalPracticeOmsReader({pool,env=process.env,lookup=resolveHost}={}){
   return async function read(owner){
     if(typeof owner!=="string"||!uuid.test(owner))fail("PRACTICE_STATE_OWNER_REQUIRED");
+    const deployed=deployedPractice(env);
     const host=localOnly(env,pool);
     const addresses=await lookup(host,{all:true});
-    if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))fail("PRACTICE_OMS_LOCAL_ONLY");
+    if(deployed)checkDeployedPracticeAddresses(addresses);
+    else if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))fail("PRACTICE_OMS_LOCAL_ONLY");
     const client=await pool.connect();
     let began=false,discard=true;
     try{
@@ -41,7 +46,8 @@ export function createLocalPracticeOmsReader({pool,env=process.env,lookup=resolv
       const target=(await client.query(`SELECT current_database() AS database_name,
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`)).rows;
-      if(target?.length!==1||target[0].database_name!=="gatecep_trader"||target[0].server_port!==5432||
+      if(deployed)checkDeployedPracticeTarget(target,addresses,false);
+      else if(target?.length!==1||target[0].database_name!=="gatecep_trader"||target[0].server_port!==5432||
         target[0].read_only!=="on"||!addresses.some(a=>a.address===target[0].server_address))fail("PRACTICE_OMS_LOCAL_ONLY");
       const auth=(await client.query(`SELECT id::text AS owner_id, role::text AS role, status::text AS status
         FROM public.auth_users WHERE id=$1::uuid`,[owner])).rows;
@@ -59,7 +65,7 @@ export function createLocalPracticeOmsReader({pool,env=process.env,lookup=resolv
       const rows=(await client.query(omsSelect,[owner])).rows;
       if(rows?.length!==1)fail("PRACTICE_OMS_AUTHORITY_REQUIRED");
       const oms=decodePracticeOmsRow(owner,rows[0]);
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       return Object.freeze({state,oms});
     }finally{
       try{if(began){await client.query("ROLLBACK");discard=false;}}

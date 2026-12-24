@@ -1,3 +1,4 @@
+import {deployedPracticeRequested,assertDeployedInvestorWeb} from "../../config/deployedInvestorWebPolicy.js";
 // Prepared local-web client for the authenticated Practice OMS. No local trade
 // calculation, no automatic command replay, no legacy OMS fallback.
 import {PRACTICE_STATE_KEYS,validatePracticeSnapshot} from "./practiceStateStartupRestoration.js";
@@ -22,6 +23,7 @@ function parse(x){try{return JSON.parse(x);}catch{require(false,"PRACTICE_OMS_IN
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=x=>typeof x==="string"&&id.test(x)&&!bad.has(x);
 function localApiBase(value){
+  if(deployedPracticeRequested())return assertDeployedInvestorWeb(value,"PRACTICE");
   let u;try{u=new URL(value);}catch{require(false,"PRACTICE_OMS_LOCAL_ONLY");}
   require(u.protocol==="http:"&&["127.0.0.1","localhost","[::1]"].includes(u.hostname)&&
     u.port==="4000"&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname==="/","PRACTICE_OMS_LOCAL_ONLY");

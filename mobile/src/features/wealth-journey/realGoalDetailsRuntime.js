@@ -1,3 +1,4 @@
+import {deployedRealPlanningRequested} from "../../config/deployedInvestorWebPolicy.js";
 // Explicit local web UAT. Never persist credentials, REAL grants or server goals.
 import { getStoredUser, getStoredAccessToken } from "../auth/storage/authStorage";
 import { readProductMode } from "../auth/realProductModeSession.uat01k1";
@@ -5,8 +6,8 @@ import { readRealGrant, getRealGrantExpiry } from "../auth/realGrantSession.uat0
 import { createRealGoalDetailsClient } from "./realGoalDetailsClient";
 
 export function persistentRealGoalsEnabled(){
-  return process.env.EXPO_PUBLIC_REAL_LOCAL_GOALS_ENABLED==="true" &&
-    ["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin);
+  return deployedRealPlanningRequested()||(process.env.EXPO_PUBLIC_REAL_LOCAL_GOALS_ENABLED==="true" &&
+    ["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin));
 }
 export async function readRealGoalMode(){
   const token=await getStoredAccessToken();

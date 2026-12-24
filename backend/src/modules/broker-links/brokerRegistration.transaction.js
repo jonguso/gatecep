@@ -6,6 +6,7 @@ import { assertActiveInvestor } from "../investor-profile/investorAccountAuthori
 import { v4 as uuid } from "uuid";
 import { pool } from "../../database/db.js";
 import { ensureLocalFirstRealBrokerProfile } from "./localFirstRealBrokerProfile.js";
+import { ensureDeployedFirstRealBrokerProfile } from "./deployedFirstRealBrokerProfile.js";
 
 import {
   normalizeBroker
@@ -39,7 +40,8 @@ export async function registerInvestorBroker({
   userId,
   broker,
   clientNumber,
-  cdsNumber
+  cdsNumber,
+  realAuthority
 } = {}) {
   if (!userId) {
     throw registrationError(
@@ -74,9 +76,15 @@ export async function registerInvestorBroker({
     );
 
     let profile = await readProfile();
-    if (profile.rows.length === 0 &&
-        await ensureLocalFirstRealBrokerProfile({ client, pool, userId })) {
-      profile = await readProfile();
+    let verifyDeployedFirstProfile = false;
+    if (profile.rows.length === 0) {
+      verifyDeployedFirstProfile = await ensureDeployedFirstRealBrokerProfile({
+        client, pool, userId, realAuthority
+      });
+      if (verifyDeployedFirstProfile ||
+          await ensureLocalFirstRealBrokerProfile({ client, pool, userId })) {
+        profile = await readProfile();
+      }
     }
 
     if (profile.rows.length !== 1) {
@@ -89,7 +97,7 @@ export async function registerInvestorBroker({
 
     const existing = await client.query(
       `
-      SELECT broker, cds_number AS "cdsNumber", client_number AS "clientNumber"
+      SELECT id, broker, cds_number AS "cdsNumber", client_number AS "clientNumber"
       FROM public.user_broker_links
       WHERE user_id = $1
       FOR UPDATE
@@ -105,11 +113,11 @@ export async function registerInvestorBroker({
         .map(row => row.cdsNumber)
     });
 
-    // The profile row is already locked FOR UPDATE. The former two-column
-    // conflict target enforced one registered identity per canonical broker
-    // on this route. Preserve that behavior explicitly before using the
-    // database's actual four-column account identity constraint.
-    const sameBroker = existing.rows.filter(row => row.broker === canonicalBroker);
+    // Treat registry aliases as the same broker while preserving the actual
+    // stored broker identity and UUID. The profile row serializes this route.
+    const sameBroker = existing.rows.filter(row =>
+      isRealBrokerEligible(row.broker) && normalizeBroker(row.broker) === canonicalBroker
+    );
     if (sameBroker.length > 1 || sameBroker.some(row =>
       row.clientNumber !== canonicalClient || row.cdsNumber !== decision.cdsNumber
     )) {
@@ -134,30 +142,11 @@ export async function registerInvestorBroker({
       );
     }
 
-    const result = await client.query(
-      `
-      INSERT INTO public.user_broker_links (
-        id,
-        user_id,
-        broker,
-        client_number,
-        cds_number,
-        status,
-        created_at,
-        updated_at
-      )
-      VALUES ($1,$2,$3,$4,$5,'ACTIVE',NOW(),NOW())
-      ON CONFLICT (user_id, broker, client_number, cds_number)
-      DO UPDATE SET
-        status = 'ACTIVE',
-        updated_at = NOW()
-      WHERE
-        user_broker_links.client_number
-          IS NOT DISTINCT FROM EXCLUDED.client_number
-        AND
-        user_broker_links.cds_number
-          IS NOT DISTINCT FROM EXCLUDED.cds_number
-      RETURNING
+    // The schemas intentionally differ: deployed UNIQUE(user_id,broker),
+    // local UNIQUE(user_id,broker,client_number,cds_number). An exact existing
+    // identity is updated by its locked UUID. A new row uses target-free
+    // DO NOTHING; any unexpected conflict fails closed, never overwrites.
+    const returning = `
         id,
         user_id AS "userId",
         broker,
@@ -165,16 +154,21 @@ export async function registerInvestorBroker({
         cds_number AS "cdsNumber",
         status,
         created_at AS "createdAt",
-        updated_at AS "updatedAt"
-      `,
-      [
-        uuid(),
-        userId,
-        canonicalBroker,
-        canonicalClient,
-        decision.cdsNumber
-      ]
-    );
+        updated_at AS "updatedAt"`;
+    const result = sameBroker.length === 1
+      ? await client.query(`
+          UPDATE public.user_broker_links SET status = 'ACTIVE', updated_at = NOW()
+          WHERE id = $1 AND user_id = $2 AND broker = $3
+            AND client_number = $4 AND cds_number = $5
+          RETURNING ${returning}
+        `, [sameBroker[0].id, userId, sameBroker[0].broker, canonicalClient, decision.cdsNumber])
+      : await client.query(`
+          INSERT INTO public.user_broker_links (
+            id, user_id, broker, client_number, cds_number, status, created_at, updated_at
+          ) VALUES ($1,$2,$3,$4,$5,'ACTIVE',NOW(),NOW())
+          ON CONFLICT DO NOTHING
+          RETURNING ${returning}
+        `, [uuid(), userId, canonicalBroker, canonicalClient, decision.cdsNumber]);
 
     if (result.rows.length !== 1) {
       throw registrationError(
@@ -183,6 +177,7 @@ export async function registerInvestorBroker({
       );
     }
 
+    if (verifyDeployedFirstProfile) await verifyDeployedFirstProfile();
     await client.query("COMMIT");
 
     return result.rows[0];

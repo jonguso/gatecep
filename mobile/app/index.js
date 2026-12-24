@@ -294,7 +294,11 @@ export default function Index() {
           const messages = {
             AUTHENTICATED_INVESTOR_NAME_REQUIRED: "Your account is missing required registration names. Please contact GateCEP support.",
             PRACTICE_PORTFOLIO_RESTORATION_REQUIRED: "Your Practice DNA has been recovered, but your existing Practice portfolio is not available on this device. Please use the device where you created it. No replacement portfolio has been created.",
-            PRACTICE_OMS_FIRST_TIME_HELD: "First-time Practice creation is not enabled in this local persistence UAT. Your existing records are unchanged.",
+            PRACTICE_OMS_FIRST_TIME_HELD: "First-time Practice creation is not enabled for this environment. Your existing records are unchanged.",
+            PRACTICE_LEGACY_RECOVERY_REQUIRED: "This account predates the server-backed Practice setup. No replacement portfolio has been created. Please contact GateCEP support.",
+            PRACTICE_STARTER_PARTIAL_STATE: "The server found incomplete Practice records. No replacement portfolio has been created.",
+            DEPLOYED_INVESTOR_SECURE_WEB_REQUIRED: "Open GateCEP on its approved secure website to continue. Existing records are unchanged.",
+            PRACTICE_DEPLOYED_WEB_STORAGE_REQUIRED: "This browser cannot safely restore Practice records. Use a supported secure browser and retry.",
             PRACTICE_OMS_CONTEXT_REQUIRED: "Your verified Practice context is incomplete. Please retry restoration.",
             PRACTICE_STATE_RESTORED_CONTEXT_HELD: "Your original Practice portfolio and history have been recovered from the server. No replacement portfolio has been created. Practice dashboard access on this device is held until investor context and persistent updates are ready.",
             PRACTICE_STATE_LOCAL_CONFLICT: "This device and the server contain different Practice records. No conflicting records have been overwritten. Please preserve this browser and contact GateCEP support.",

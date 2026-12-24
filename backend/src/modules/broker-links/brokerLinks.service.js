@@ -33,11 +33,12 @@ export async function getBrokerCdsProfile(userId) {
   return result.rows[0];
 }
 
-export async function addBrokerLink(userId, payload) {
+export async function addBrokerLink(userId, payload, realAuthority) {
   return await registerInvestorBroker({
     userId,
     broker: payload?.broker,
     clientNumber: payload?.clientNumber,
-    cdsNumber: payload?.cdsNumber
+    cdsNumber: payload?.cdsNumber,
+    realAuthority
   });
 }

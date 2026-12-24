@@ -1,4 +1,5 @@
 // No generic portfolio replacement. Local UAT only, explicit opt-in.
+import {deployedPractice,assertDeployedPracticeEnabled} from "../auth/deployedPracticePolicy.js";
 import { validateFundingCommand } from "./practiceFundingCommand.js";
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const invalid=new Set(["INVALID_PRACTICE_FUNDING_COMMAND","INVALID_PRACTICE_OPERATION_ID",
@@ -10,6 +11,7 @@ const conflicts=new Set(["PRACTICE_STATE_STALE_REVISION","PRACTICE_OPERATION_CON
 const unavailable=new Set(["PRACTICE_STATE_MUTATION_LOCAL_ONLY","PRACTICE_STATE_COMMIT_UNCONFIRMED",
   "PRACTICE_STATE_ROLLBACK_UNCONFIRMED"]);
 export function assertLocalFundingEnabled(env=process.env) {
+  if(deployedPractice(env))return assertDeployedPracticeEnabled(env);
   if (env.PRACTICE_LOCAL_STATE_MUTATION_ENABLED!=="true" ||
       env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
       env.REAL_DEPLOYED_UAT_ENABLED==="true" || env.RAILWAY_ENVIRONMENT!=null ||

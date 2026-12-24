@@ -1,7 +1,9 @@
-// Local UAT only. Global REAL gate binds the trusted grant to the authenticated request.
+// Local UAT and explicitly authorized deployed planning UAT. Global REAL grant remains mandatory.
 // Only initial confirmed REAL DNA insertion is permitted; no Practice/goal/portfolio mutation.
 import { lookup as resolveHost } from "node:dns/promises";
 import { createHash } from "node:crypto";
+import { assertDeployedPlanningEnabled, assertDeployedPlanningAddresses,
+  assertDeployedPlanningTarget } from "../auth/deployedInvestorPlanningPolicy.js";
 import { createRealPasswordOnlyVerifier } from "../auth/realPasswordOnlyVerifier.uat01j2.js";
 import { createRealDNARepository, validateRealDNACommand, validateRealDNARecord } from "./realInvestorDNA.repository.candidate.js";
 
@@ -11,6 +13,7 @@ const hosts=new Set(["localhost","127.0.0.1","::1"]);
 const loopback=new Set(["127.0.0.1","::1"]);
 function fail(code){const error=new Error(code);error.code=code;throw error;}
 export function assertLocalRealDNAEnabled(env=process.env,pool){
+  if(env.REAL_DEPLOYED_PLANNING_ENABLED==="true")return assertDeployedPlanningEnabled(env,pool);
   if(env.REAL_LOCAL_DNA_ENABLED!=="true" ||
     env.REAL_ACCESS_ENABLED!=="true" || env.REAL_LOCAL_UAT_ENABLED!=="true" ||
     env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
@@ -33,9 +36,11 @@ export function createLocalRealDNAService({pool,env=process.env,lookup=resolveHo
     if(typeof owner!=="string"||!uuid.test(owner))fail("REAL_DNA_OWNER_REQUIRED");
     if(typeof grantToken!=="string"||!grantPattern.test(grantToken))fail("REAL_STEP_UP_REQUIRED");
     const command=write?validateRealDNACommand(input):null;
+    const deployed=env.REAL_DEPLOYED_PLANNING_ENABLED==="true";
     const host=assertLocalRealDNAEnabled(env,pool);
     const addresses=await lookup(host,{all:true});
-    if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))
+    if(deployed)assertDeployedPlanningAddresses(addresses);
+    else if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))
       fail("REAL_DNA_LOCAL_ONLY");
     const client=await pool.connect();
     let began=false,commitAttempted=false,discard=true;
@@ -47,7 +52,8 @@ export function createLocalRealDNAService({pool,env=process.env,lookup=resolveHo
       const target=(await client.query(`SELECT current_database() AS database_name,
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`)).rows;
-      if(target?.length!==1||target[0].database_name!=="gatecep_trader"||
+      if(deployed)assertDeployedPlanningTarget(target,addresses,write);
+      else if(target?.length!==1||target[0].database_name!=="gatecep_trader"||
         target[0].server_port!==5432||target[0].read_only!==(write?"off":"on")||
         !addresses.some(a=>a.address===target[0].server_address))fail("REAL_DNA_LOCAL_ONLY");
       // The global REAL boundary must first bind the header grant to the authenticated
@@ -72,7 +78,8 @@ export function createLocalRealDNAService({pool,env=process.env,lookup=resolveHo
       const result=write?await repo.createIfAbsent(owner,command):await repo.read(owner);
       // Recheck the runtime interlock and grant before committing or disclosing data.
       await verify();
-      assertLocalRealDNAEnabled(env,pool);
+      if(deployed!==(env.REAL_DEPLOYED_PLANNING_ENABLED==="true") ||
+        assertLocalRealDNAEnabled(env,pool)!==host)fail("REAL_DNA_LOCAL_ONLY");
       if(write){
         commitAttempted=true;
         try{await client.query("COMMIT");}catch{fail("REAL_DNA_COMMIT_UNCONFIRMED");}
@@ -135,6 +142,7 @@ export function createRealDNAHandlers({service,env=process.env}={}){
         if(code==="REAL_STEP_UP_REQUIRED")return reject(403,code);
         if(code==="REAL_DNA_ALREADY_EXISTS_CONFLICT")return reject(409,code);
         if(code==="REAL_DNA_COMMIT_UNCONFIRMED"||code==="REAL_DNA_ROLLBACK_UNCONFIRMED"||
+          code==="REAL_DEPLOYED_PLANNING_TARGET_REQUIRED"||
           code==="REAL_DNA_LOCAL_ONLY")return reject(503,code);
         return reject(503,"REAL_DNA_UNAVAILABLE");
       }

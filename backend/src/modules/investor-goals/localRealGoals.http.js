@@ -1,7 +1,9 @@
-// Local UAT only. The global REAL gate supplies authentication + trusted REAL grant verification.
+// Local UAT and explicitly authorized deployed planning UAT. Global REAL grant remains mandatory.
 // No caller-supplied owner or product scope. No Practice, portfolio, DNA, or cash writes.
 import { lookup as resolveHost } from "node:dns/promises";
 import { createHash } from "node:crypto";
+import { assertDeployedPlanningEnabled, assertDeployedPlanningAddresses,
+  assertDeployedPlanningTarget } from "../auth/deployedInvestorPlanningPolicy.js";
 import { createRealPasswordOnlyVerifier } from "../auth/realPasswordOnlyVerifier.uat01j2.js";
 import { createRealGoalRepository, validateRealGoalCommand } from "./realGoalDetails.repository.candidate.js";
 
@@ -11,6 +13,7 @@ const hosts=new Set(["localhost","127.0.0.1","::1"]);
 const loopback=new Set(["127.0.0.1","::1"]);
 function fail(code){const error=new Error(code);error.code=code;throw error;}
 export function assertLocalRealGoalsEnabled(env=process.env,pool){
+  if(env.REAL_DEPLOYED_PLANNING_ENABLED==="true")return assertDeployedPlanningEnabled(env,pool);
   if(env.REAL_LOCAL_GOALS_ENABLED!=="true" ||
     env.REAL_ACCESS_ENABLED!=="true" || env.REAL_LOCAL_UAT_ENABLED!=="true" ||
     env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
@@ -33,9 +36,11 @@ export function createLocalRealGoalsService({pool,env=process.env,lookup=resolve
     if(typeof owner!=="string"||!uuid.test(owner))fail("REAL_GOAL_OWNER_REQUIRED");
     if(typeof grantToken!=="string"||!grantPattern.test(grantToken))fail("REAL_STEP_UP_REQUIRED");
     const command=write?validateRealGoalCommand(input):null;
+    const deployed=env.REAL_DEPLOYED_PLANNING_ENABLED==="true";
     const host=assertLocalRealGoalsEnabled(env,pool);
     const addresses=await lookup(host,{all:true});
-    if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))
+    if(deployed)assertDeployedPlanningAddresses(addresses);
+    else if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))
       fail("REAL_GOALS_LOCAL_ONLY");
     const client=await pool.connect();
     let began=false,commitAttempted=false,discard=true;
@@ -47,7 +52,8 @@ export function createLocalRealGoalsService({pool,env=process.env,lookup=resolve
       const target=(await client.query(`SELECT current_database() AS database_name,
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`)).rows;
-      if(target?.length!==1||target[0].database_name!=="gatecep_trader"||
+      if(deployed)assertDeployedPlanningTarget(target,addresses,write);
+      else if(target?.length!==1||target[0].database_name!=="gatecep_trader"||
         target[0].server_port!==5432||target[0].read_only!==(write?"off":"on")||
         !addresses.some(a=>a.address===target[0].server_address))fail("REAL_GOALS_LOCAL_ONLY");
       // The global REAL boundary must first bind the header grant to the authenticated
@@ -72,7 +78,8 @@ export function createLocalRealGoalsService({pool,env=process.env,lookup=resolve
       const result=write?await repo.save(owner,command):await repo.list(owner);
       // Recheck the runtime interlock and grant before committing or disclosing data.
       await verify();
-      assertLocalRealGoalsEnabled(env,pool);
+      if(deployed!==(env.REAL_DEPLOYED_PLANNING_ENABLED==="true") ||
+        assertLocalRealGoalsEnabled(env,pool)!==host)fail("REAL_GOALS_LOCAL_ONLY");
       if(write){
         commitAttempted=true;
         try{await client.query("COMMIT");}catch{fail("REAL_GOAL_COMMIT_UNCONFIRMED");}
@@ -150,6 +157,7 @@ export function createRealGoalsHandlers({service,env=process.env}={}){
         if(code==="REAL_GOAL_ACTIVE_OWNER_REQUIRED")return reject(403,code);
         if(code==="REAL_GOAL_REVISION_CONFLICT")return reject(409,code);
         if(code==="REAL_GOAL_COMMIT_UNCONFIRMED"||code==="REAL_GOAL_ROLLBACK_UNCONFIRMED"||
+          code==="REAL_DEPLOYED_PLANNING_TARGET_REQUIRED"||
           code==="REAL_GOALS_LOCAL_ONLY")return reject(503,code);
         return reject(503,"REAL_GOALS_UNAVAILABLE");
       }

@@ -242,11 +242,14 @@ function ServerPracticePortfolio() {
     <Text style={styles.loadingTitle}>Coach G is preparing your verified Practice plan...</Text>
   </View>;
   const messages={
-    PRACTICE_STARTER_NOT_ENABLED:"First-time Practice setup is not enabled for this account in the local persistence UAT.",
+    PRACTICE_STARTER_NOT_ENABLED:"First-time Practice setup is not enabled for this account in this environment.",
     PRACTICE_STARTER_PREVIEW_CHANGED:"The verified plan changed. Review the current plan before confirming.",
     PRACTICE_STARTER_COMMIT_UNCONFIRMED:"The server could not confirm the result. Reload to restore status before taking another action.",
     PRACTICE_DNA_RECOVERY_REQUIRED:"Existing Practice evidence was found. No replacement portfolio has been created.",
-    PRACTICE_STARTER_PARTIAL_STATE:"The server found incomplete Practice records. No replacement has been created."
+    PRACTICE_STARTER_PARTIAL_STATE:"The server found incomplete Practice records. No replacement has been created.",
+    PRACTICE_LEGACY_RECOVERY_REQUIRED:"This account predates the server-backed Practice setup. No replacement has been created.",
+    DEPLOYED_INVESTOR_SECURE_WEB_REQUIRED:"Open GateCEP on its approved secure website to continue.",
+    PRACTICE_DEPLOYED_WEB_STORAGE_REQUIRED:"Use a supported secure browser to restore your Practice records."
   };
   return <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
     <Text style={styles.eyebrow}>Practice Investing</Text>
@@ -263,7 +266,7 @@ function ServerPracticePortfolio() {
         <Metric label="Available Cash" value={`KES ${money(plan.availableCash)}`} />
         <Metric label="Investor Type" value={plan.investorType} />
       </View>
-      <Text style={styles.subtitle}>Verified end-of-day prices: {plan.quoteAsOf}. Your planning amount and virtual starting capital are separate.</Text>
+      <Text style={styles.subtitle}>{plan.quoteSource==="DEPLOYED_VERIFIED_MARKET"?"Verified market prices":"Verified end-of-day prices"}: {plan.quoteAsOf}. Your planning amount and virtual starting capital are separate.</Text>
       <LessonCard title="Why diversification matters"
         summary="Spreading investments across different businesses may reduce concentration risk."
         duration="90 sec" onPress={()=>Alert.alert("Diversification","Diversification cannot remove all investment risk.")} />

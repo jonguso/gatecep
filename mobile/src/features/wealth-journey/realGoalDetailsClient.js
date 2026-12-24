@@ -1,3 +1,4 @@
+import {deployedRealPlanningRequested,assertDeployedInvestorWeb} from "../../config/deployedInvestorWebPolicy.js";
 // No browser goal storage. Every request is bound to an authenticated REAL grant.
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const goalIdPattern=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -41,6 +42,7 @@ function checkedGoal(g){
     priority:"MEDIUM",source:"SERVER_REAL_GOALS",revision:g.revision,updatedAt:g.updatedAt};
 }
 function baseUrl(value){
+  if(deployedRealPlanningRequested())return assertDeployedInvestorWeb(value,"REAL");
   let u;try{u=new URL(value);}catch{fail("REAL_GOALS_LOCAL_ONLY");}
   require(["http://127.0.0.1:4000","http://localhost:4000"].includes(u.origin)&&
     u.pathname==="/"&&!u.search&&!u.hash&&!u.username&&!u.password,"REAL_GOALS_LOCAL_ONLY");

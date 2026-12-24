@@ -59,9 +59,10 @@ router.post("/:userId/practice-state/oms/command", postPracticeOmsCommand);
 
 // Dedicated first-time Practice setup, only in the explicitly opted-in local HOLD runtime.
 // The handlers independently recheck owner, role, connected database and quote authority.
-if (process.env.PRACTICE_LOCAL_STARTER_ENABLED === "true" &&
+if (process.env.PRACTICE_DEPLOYED_PERSISTENCE_ENABLED === "true" ||
+    (process.env.PRACTICE_LOCAL_STARTER_ENABLED === "true" &&
     process.env.NODE_ENV === "development" && process.env.UAT_RELEASE === "HOLD" &&
-    process.env.REAL_DEPLOYED_UAT_ENABLED !== "true") {
+    process.env.REAL_DEPLOYED_UAT_ENABLED !== "true")) {
   router.get("/:userId/practice-state/starter", getPracticeStarter);
   router.post("/:userId/practice-state/starter", postPracticeStarter);
 }

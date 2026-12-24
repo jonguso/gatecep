@@ -1,3 +1,4 @@
+import {deployedPracticeRequested,assertDeployedInvestorWeb} from "../../config/deployedInvestorWebPolicy.js";
 // Authenticated local-web Practice funding authority. The server alone mutates
 // simulated balances and history. No local writer fallback and no REAL access.
 import {PRACTICE_STATE_KEYS,restoreVerifiedPracticeState,commitMissingPracticeState,
@@ -38,6 +39,7 @@ function checkedIntent(raw,owner){
   return i;
 }
 function localApiBase(value){
+  if(deployedPracticeRequested())return assertDeployedInvestorWeb(value,"PRACTICE");
   let u;try{u=new URL(value);}catch{require(false,"PRACTICE_SERVER_FUNDING_LOCAL_ONLY");}
   require(u.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(u.hostname) &&
     u.port==="4000" && !u.username && !u.password && !u.search && !u.hash && u.pathname==="/",

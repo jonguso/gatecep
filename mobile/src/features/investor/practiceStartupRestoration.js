@@ -1,3 +1,4 @@
+import {deployedPracticeRequested,assertDeployedInvestorWeb} from "../../config/deployedInvestorWebPolicy.js";
 // Local UAT restoration: the server owns Practice DNA, not browser presence.
 // Only verified missing PRACTICE cache records may be restored; no REAL or goal writes.
 import { restoreVerifiedPracticeState } from "./practiceStateStartupRestoration.js";
@@ -128,6 +129,7 @@ function localEvidence(raw, owner) {
 }
 
 function localApiBase(value) {
+  if(deployedPracticeRequested())return assertDeployedInvestorWeb(value,"PRACTICE");
   let url;
   try { url=new URL(value); } catch { fail("PRACTICE_DNA_LOCAL_API_REQUIRED"); }
   if (url.protocol!=="http:" || !["localhost","127.0.0.1","[::1]"].includes(url.hostname) ||
@@ -159,6 +161,9 @@ export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,re
     const evidence=localEvidence(raw,ownerId);
     const combined=omsEnabled()===true;
     const starter=combined&&starterEnabled(ownerId)===true;
+    // Deployed mode cannot reach any legacy browser DNA enrollment or
+    // first-time identity seeding branch, even if a feature is misconfigured.
+    if(deployedPracticeRequested()&&(!combined||!starter))fail("PRACTICE_OMS_ACTIVATION_REQUIRED");
     // Dedicated first setup cannot adopt legacy browser money or context.
     // Identity-only profiles and explicit false completion flags are harmless.
     async function requireEmptyStarterBrowser(){
@@ -187,12 +192,14 @@ export function createPracticeStartupRestorer({readExact,writeExact,fetchImpl,re
     async function request(method,payload) {
       await assertSession(session);
       const response=await fetchImpl(apiBase+"/investor-dna"+(method==="GET"?"/"+encodeURIComponent(ownerId):""),{
-        method,redirect:"error",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+        method,redirect:"error",cache:"no-store",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
         ...(method==="POST"?{body:JSON.stringify(payload)}:{})
       });
       const data=await response.json();
       await assertSession(session);
       if (method==="GET" && response.status===404 && data?.ok===false && data.code==="PRACTICE_DNA_NOT_FOUND") return null;
+      if (response.status===409 && data?.ok===false &&
+          ["PRACTICE_LEGACY_RECOVERY_REQUIRED","PRACTICE_STARTER_PARTIAL_STATE"].includes(data.code))fail(data.code);
       if (!response.ok || (method==="GET"?response.status!==200:![200,201].includes(response.status))) fail("PRACTICE_DNA_UNAVAILABLE");
       return validatePracticeDnaRecord(data,ownerId);
     }

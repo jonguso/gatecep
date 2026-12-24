@@ -1,3 +1,4 @@
+import {assertPracticeWebRuntime} from "../../config/deployedInvestorWebPolicy.js";
 import { persistentPracticeOmsEnabled } from "../../services/trade/practiceOmsFrontendAdapter";
 import { readProductMode } from "../auth/realProductModeSession.uat01k1";
 import { readServerPracticeOms } from "./practiceServerOmsRuntime";
@@ -11,8 +12,7 @@ const funding=createServerPracticeFundingCoordinator({
   requirePracticeMode:persistentPracticeOmsEnabled,
   beforeFunding:owner=>persistentPracticeOmsEnabled()?bridge.beforeFunding(owner):undefined,
   assertLocalWeb:()=>{
-    if (!["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin))
-      throw new Error("PRACTICE_SERVER_FUNDING_LOCAL_ONLY");
+    assertPracticeWebRuntime(API_URL);
   },
   getStorage:()=>globalThis.localStorage,
   withLock:(name,work)=>{

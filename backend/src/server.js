@@ -351,13 +351,22 @@ app.use((req, res, next) => {
       (req.method === "PUT" && req.path === "/user-portfolio/authoritative-snapshot")
     );
 
+  // Deployed planning is a separate, default-off authorization. Existing
+  // authentication and the session-bound production REAL grant still apply.
+  const deployedRealPlanningAllowed =
+    deployedRealUatAuthorized() &&
+    process.env.REAL_DEPLOYED_PLANNING_ENABLED === "true" &&
+    (req.path === "/real-goals" || req.path === "/real-investor-dna") &&
+    (req.method === "GET" || req.method === "POST");
+
   const allowed =
     dashboardReadAllowed ||
     deployedUploadAllowed ||
     localBrokerHistoryReadAllowed ||
     localRealGoalsAllowed ||
     localRealDNAAllowed ||
-    localRealUploadAllowed;
+    localRealUploadAllowed ||
+    deployedRealPlanningAllowed;
 
   if (!allowed) {
     return res.status(503).json({

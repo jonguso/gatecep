@@ -1,3 +1,4 @@
+import {deployedRealPlanningRequested,assertDeployedInvestorWeb} from "../../../config/deployedInvestorWebPolicy.js";
 // Product-scoped authenticated REAL DNA client. No storage, Practice fallback, or automatic writes.
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const grantPattern=/^[0-9a-f]{64}$/;
@@ -77,6 +78,7 @@ export function validateServerRealDNA(dna,owner){
  return Object.freeze({...input,...Object.fromEntries(keys.filter(k=>!fields.includes(k)).map(k=>[k,dna[k]]))});
 }
 function baseUrl(raw){
+  if(deployedRealPlanningRequested())return assertDeployedInvestorWeb(raw,"REAL");
  let url;try{url=new URL(raw);}catch{fail("REAL_DNA_LOCAL_ONLY");}
  require(["http://127.0.0.1:4000","http://localhost:4000"].includes(url.origin)&&url.pathname==="/"&&
    !url.search&&!url.hash&&!url.username&&!url.password,"REAL_DNA_LOCAL_ONLY");

@@ -1,6 +1,8 @@
 // Internal local-UAT transaction authority. Not an HTTP handler.
 // Only a trusted server-side operation may supply calculate; never pass a
 // browser-supplied replacement snapshot or a calculator from request data.
+import {deployedPractice,assertDeployedPracticeEnabled,checkDeployedPracticeAddresses,
+  checkDeployedPracticeTarget,recheckPracticeRuntime} from "../auth/deployedPracticePolicy.js";
 import { lookup as resolveHost } from "node:dns/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -29,6 +31,7 @@ function fail(code) {
   throw error;
 }
 function localOnly(env,pool) {
+  if(deployedPractice(env))return assertDeployedPracticeEnabled(env,pool);
   if (env.PRACTICE_LOCAL_STATE_MUTATION_ENABLED!=="true" ||
       env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
       env.REAL_DEPLOYED_UAT_ENABLED==="true" || env.RAILWAY_ENVIRONMENT!=null ||
@@ -99,9 +102,11 @@ export function createLocalPracticeStateTransaction({pool,env=process.env,lookup
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision<1 ||
         typeof expectedSha256!=="string" || !digestPattern.test(expectedSha256) ||
         typeof calculate!=="function") fail("PRACTICE_STATE_MUTATION_CONTRACT_REQUIRED");
+    const deployed=deployedPractice(env);
     const host=localOnly(env,pool);
     const addresses=await lookup(host,{all:true});
-    if (!Array.isArray(addresses) || addresses.length===0 ||
+    if(deployed)checkDeployedPracticeAddresses(addresses);
+    else if (!Array.isArray(addresses) || addresses.length===0 ||
         addresses.some(row=>!loopback.has(row.address)))
       fail("PRACTICE_STATE_MUTATION_LOCAL_ONLY");
     const client=await pool.connect();
@@ -116,7 +121,8 @@ export function createLocalPracticeStateTransaction({pool,env=process.env,lookup
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`);
       const target=identity.rows?.[0];
-      if (identity.rows?.length!==1 || target.database_name!=="gatecep_trader" ||
+      if(deployed)checkDeployedPracticeTarget(identity.rows,addresses,true);
+      else if (identity.rows?.length!==1 || target.database_name!=="gatecep_trader" ||
           target.server_port!==5432 || target.read_only!=="off" ||
           !addresses.some(a=>a.address===target.server_address))
         fail("PRACTICE_STATE_MUTATION_LOCAL_ONLY");
@@ -154,12 +160,12 @@ export function createLocalPracticeStateTransaction({pool,env=process.env,lookup
       }));
       const next=validateTransition(ownerId,current.snapshot,proposed);
       const digest=practiceSnapshotDigest(ownerId,next);
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       if (PRACTICE_STATE_KEYS.every(key=>next[key]===current.snapshot[key]))
         return Object.freeze({changed:false,state:current});
       if (digest===current.sha256 || current.stateRevision>=Number.MAX_SAFE_INTEGER)
         fail("PRACTICE_STATE_MUTATION_REVISION_INVALID");
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       const updated=await client.query(stateUpdate,[
         ownerId,current.stateRevision,current.sha256,JSON.stringify(next),digest
       ]);
@@ -175,7 +181,7 @@ export function createLocalPracticeStateTransaction({pool,env=process.env,lookup
       if (practiceSnapshotDigest(ownerId,confirmed)!==digest ||
           PRACTICE_STATE_KEYS.some(key=>confirmed[key]!==next[key]))
         fail("PRACTICE_STATE_MUTATION_RESULT_INVALID");
-      localOnly(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,localOnly);
       commitAttempted=true;
       try { await client.query("COMMIT"); }
       catch { fail("PRACTICE_STATE_COMMIT_UNCONFIRMED"); }

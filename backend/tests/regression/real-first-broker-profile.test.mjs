@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { ensureLocalFirstRealBrokerProfile, localFirstRealBrokerProfileEnabled } from "../../src/modules/broker-links/localFirstRealBrokerProfile.js";
+import { ensureDeployedFirstRealBrokerProfile } from "../../src/modules/broker-links/deployedFirstRealBrokerProfile.js";
 import { buildInvestorDNARecord } from "../../src/modules/investor-dna/investorDNA.service.js";
 
 const owner="11111111-1111-4111-8111-111111111111";
@@ -21,7 +22,7 @@ const created="2026-12-23T12:00:00.000Z";
 const dnaRow={owner_id:owner,product_scope:"REAL",dna_payload:payload,created_at:created,updated_at:created};
 
 function fixture({dna=dnaRow,authorized=true,db="gatecep_trader",existing=null,
-  preexistingAssets=false,brokerConflict=false,brokerLinks=[]}={}){
+  preexistingAssets=false,brokerConflict=false,brokerLinks=[],schema="local"}={}){
   let profile=existing&&{...existing},before,committed=false,rolledBack=false,released=false;
   let links=brokerLinks.map(row=>({...row})),beforeLinks;
   const calls=[];
@@ -49,7 +50,7 @@ function fixture({dna=dnaRow,authorized=true,db="gatecep_trader",existing=null,
       if(!profile&&!preexistingAssets&&links.length===0)profile={cdsNumber:null,verificationStatus:"UNVERIFIED"};
       return {rows:[]};
     }
-    if(sql.startsWith("SELECT broker, cds_number")){
+    if(sql.startsWith("SELECT id, broker, cds_number")){
       assert.match(sql,/client_number AS "clientNumber"/);
       assert.match(sql,/WHERE user_id = \$1 FOR UPDATE/);
       assert.equal(args[0],owner);
@@ -59,15 +60,25 @@ function fixture({dna=dnaRow,authorized=true,db="gatecep_trader",existing=null,
       assert.equal(args[0],owner);assert.match(sql,/cds_verification_status = 'UNVERIFIED'/);
       profile={cdsNumber:args[1],verificationStatus:"UNVERIFIED"};return {rows:[]};
     }
+    if(sql.startsWith("UPDATE public.user_broker_links")){
+      assert.match(sql,/WHERE id = \$1 AND user_id = \$2 AND broker = \$3 AND client_number = \$4 AND cds_number = \$5/);
+      const [id,userId,broker,clientNumber,cdsNumber]=args;
+      if(brokerConflict)return {rows:[]};
+      const row=links.find(x=>x.id===id&&x.userId===userId&&x.broker===broker&&x.clientNumber===clientNumber&&x.cdsNumber===cdsNumber);
+      if(!row)return {rows:[]};
+      row.status="ACTIVE";
+      return {rows:[{...row}]};
+    }
     if(sql.startsWith("INSERT INTO public.user_broker_links")){
-      assert.match(sql,/ON CONFLICT \(user_id, broker, client_number, cds_number\)/);
-      assert.match(sql,/DO UPDATE SET status = 'ACTIVE', updated_at = NOW\(\)/);
+      assert.match(sql,/ON CONFLICT DO NOTHING RETURNING/);
+      assert.doesNotMatch(sql,/ON CONFLICT \(|DO UPDATE/);
       assert.equal(args[1],owner);
       if(brokerConflict)return {rows:[]};
       const [id,userId,broker,clientNumber,cdsNumber]=args;
-      let row=links.find(x=>x.userId===userId&&x.broker===broker&&x.clientNumber===clientNumber&&x.cdsNumber===cdsNumber);
-      if(row)row.status="ACTIVE";
-      else {row={id,userId,broker,clientNumber,cdsNumber,status:"ACTIVE"};links.push(row);}
+      if(links.some(x=>x.userId===userId&&x.broker===broker&&
+        (schema==="deployed"||(x.clientNumber===clientNumber&&x.cdsNumber===cdsNumber))))
+        return {rows:[]};
+      const row={id,userId,broker,clientNumber,cdsNumber,status:"ACTIVE"};links.push(row);
       return {rows:[{...row}]};
     }
     throw Error("UNEXPECTED_QUERY");
@@ -79,7 +90,7 @@ function fixture({dna=dnaRow,authorized=true,db="gatecep_trader",existing=null,
 }
 
 const transactionSource=readFileSync(new URL("../../src/modules/broker-links/brokerRegistration.transaction.js",import.meta.url),"utf8");
-function transaction(f,flags=env){
+function transaction(f,flags=env,ensureDeployed=async()=>false){
   // Exercise the actual patched transaction body, with injected test-only IO and
   // an existing CDS-policy stub; the existing regression suite covers that policy.
   const body=transactionSource.replace(/^import\s[\s\S]*?;\s*$/gm,"").replace("export async function registerInvestorBroker","async function registerInvestorBroker");
@@ -87,11 +98,12 @@ function transaction(f,flags=env){
     pool:f.pool,uuid:()=>foreign,
     assertActiveInvestor:async()=>true,
     assertRealBrokerEligible:()=>true,isRealBrokerEligible:()=>true,
-    normalizeBroker:x=>x,
+    normalizeBroker:x=>x==="AIB-AXYS"?"AIB":x,
     assertBrokerCdsConsistency:({requestedCds,investorCds,existingBrokerCds})=>{
       if([investorCds,...existingBrokerCds].some(value=>value&&value!==requestedCds))throw Object.assign(Error("CDS conflict"),{code:"BROKER_CDS_CONFLICT"});
       return {cdsNumber:requestedCds};
     },
+    ensureDeployedFirstRealBrokerProfile:ensureDeployed,
     ensureLocalFirstRealBrokerProfile:args=>ensureLocalFirstRealBrokerProfile({...args,env:flags})
   });
 }
@@ -198,4 +210,168 @@ test("ambiguous same-broker records or missing/mismatched CDS fail without reass
     assert.equal(f.calls.some(c=>c.sql.startsWith("INSERT INTO public.user_broker_links")),false);
     assert.equal(f.rolledBack,true);
   }
+});
+
+
+test("production and local unique constraints accept a new broker and preserve exact existing UUID",async()=>{
+  for(const schema of ["local","deployed"]){
+    const f=fixture({schema,existing:verified,brokerLinks:[registered]});
+    const same=await transaction(f)(broker);
+    assert.equal(same.id,registered.id);
+    const other=await transaction(f)({...broker,broker:"ABC",clientNumber:"ABC-CLIENT"});
+    assert.equal(other.broker,"ABC");
+    assert.equal(f.links.length,2);
+    assert.equal(f.links[0].id,registered.id);
+    assert.equal(f.calls.filter(c=>c.sql.startsWith("INSERT INTO public.user_broker_links")).length,1);
+  }
+});
+test("AIB alias reuses the exact stored broker UUID and rejects changed account evidence",async()=>{
+  const alias={...registered,broker:"AIB-AXYS"};
+  const f=fixture({schema:"deployed",existing:verified,brokerLinks:[alias]});
+  const result=await transaction(f)(broker);
+  assert.equal(result.id,registered.id);
+  assert.equal(result.broker,"AIB-AXYS");
+  assert.equal(f.links.length,1);
+  await assert.rejects(transaction(f)({...broker,clientNumber:"DIFFERENT"}),{code:"BROKER_LINK_IDENTITY_CONFLICT"});
+  assert.equal(f.links.length,1);
+});
+test("unexpected unique conflict fails closed on both schemas without committing first profile",async()=>{
+  for(const schema of ["local","deployed"]){
+    const f=fixture({schema,brokerConflict:true});
+    await assert.rejects(transaction(f)(broker),{code:"BROKER_LINK_IDENTITY_CONFLICT"});
+    assert.equal(f.profile,null);
+    assert.equal(f.committed,false);
+    assert.equal(f.rolledBack,true);
+  }
+});
+
+const deployedFlags={
+  NODE_ENV:"production",UAT_RELEASE:"AUTHORIZED",REAL_ACCESS_ENABLED:"true",
+  REAL_DEPLOYED_UAT_ENABLED:"true",REAL_LOCAL_UAT_ENABLED:"false",
+  REAL_DEPLOYED_PLANNING_ENABLED:"true",REAL_DEPLOYED_FIRST_BROKER_PROFILE_ENABLED:"true",
+  RAILWAY_PROJECT_ID:"mock-project",GATECEP_UAT_PROJECT_ID:"mock-project",
+  RAILWAY_ENVIRONMENT_ID:"mock-env",GATECEP_UAT_ENVIRONMENT_ID:"mock-env",
+  DATABASE_URL:"postgresql://mock:mock@postgres.railway.internal:5432/railway"
+};
+const sessionId="44444444-4444-4444-8444-444444444444";
+const authority={userId:owner,scope:"REAL_INVESTOR",sessionId,token:"a".repeat(64)};
+function deployedFixture(opts={}){
+  const f=fixture({schema:"deployed",...opts});
+  f.pool.options={connectionString:deployedFlags.DATABASE_URL};
+  const now=Date.now(),date=ms=>new Date(ms).toISOString();
+  const grant={
+    user_id:owner,session_id:sessionId,product_scope:"REAL_INVESTOR",entitlement_version:1,
+    password_reauthenticated:true,mfa_verified:false,issued_at:date(now-1000),expires_at:date(now+60000),revoked_at:null,
+    session_issued_at:date(now-10000),session_expires_at:date(now+600000),session_revoked_at:null,
+    current_version:1,entitlement_status:"ACTIVE",entitlement_starts_at:date(now-10000),
+    entitlement_expires_at:date(now+600000),entitlement_revoked_at:null,
+    user_role:"USER",user_status:"ACTIVE",email_verified_at:date(now-10000),phone_verified_at:date(now-10000)
+  };
+  const query=f.client.query;
+  let verifies=0;
+  f.client.query=async(sql,args=[])=>{
+    if(sql.includes("AS database_name")){
+      f.calls.push({sql,args});
+      return {rows:[{database_name:opts.targetDb||"railway",server_address:"10.1.2.3",server_port:5432,read_only:"off"}]};
+    }
+    if(sql.includes("FROM public.auth_real_grants g")){
+      f.calls.push({sql,args});
+      assert.match(sql,/FOR SHARE OF g, s, e, u$/);
+      assert.equal(args[1],owner);
+      assert.equal(args[2],sessionId);
+      verifies++;
+      const row={...grant,...opts.grant,...(opts.failRecheck&&verifies>1?{session_revoked_at:date(now)}:{})};
+      return {rows:[row],rowCount:1};
+    }
+    return query(sql,args);
+  };
+  const lookup=async host=>{
+    assert.equal(host,"postgres.railway.internal");
+    return opts.addresses||[{address:"10.1.2.3",family:4}];
+  };
+  return {...f,get verifies(){return verifies;},run:(request={...broker,realAuthority:authority},flags=deployedFlags)=>
+    transaction(f,flags,args=>ensureDeployedFirstRealBrokerProfile({...args,env:flags,lookup}))(request),
+    get profile(){return f.profile;},get links(){return f.links;},
+    get committed(){return f.committed;},get rolledBack(){return f.rolledBack;}};
+}
+
+test("deployed first compatibility creation is disabled absent independent flag or trusted private target",async()=>{
+  for(const flags of [
+    {...deployedFlags,REAL_DEPLOYED_FIRST_BROKER_PROFILE_ENABLED:"false"},
+    {...deployedFlags,REAL_DEPLOYED_PLANNING_ENABLED:"false"},
+    {...deployedFlags,GATECEP_UAT_ENVIRONMENT_ID:"foreign"},
+    {...deployedFlags,DATABASE_URL:"postgres://mock:mock@public.example:5432/railway"}
+  ]){
+    const f=deployedFixture();
+    await assert.rejects(f.run(undefined,flags));
+    assert.equal(f.inserted(),0);
+    assert.equal(f.rolledBack,true);
+  }
+});
+test("deployed grant must be bound to the authenticated owner and correct session before profile creation",async()=>{
+  for(const realAuthority of [null,{...authority,userId:foreign},{...authority,scope:"PRACTICE"},
+    {...authority,token:"bad"},{...authority,sessionId:null}]){
+    const f=deployedFixture();
+    await assert.rejects(f.run({...broker,realAuthority}),{code:"REAL_FIRST_PROFILE_STEP_UP_REQUIRED"});
+    assert.equal(f.inserted(),0);
+    assert.equal(f.verifies,0);
+  }
+});
+test("deployed target, active entitlement, contact verification, password grant and role fail closed",async()=>{
+  for(const opts of [{targetDb:"foreign"},{addresses:[{address:"8.8.8.8",family:4}]},
+    {grant:{entitlement_status:"SUSPENDED"}},{grant:{phone_verified_at:null}},
+    {grant:{password_reauthenticated:false}},{grant:{user_role:"ADMIN"}},
+    {grant:{current_version:2}},{grant:{expires_at:new Date(0).toISOString()}}]){
+    const f=deployedFixture(opts);
+    await assert.rejects(f.run(),/REAL_FIRST_PROFILE_/);
+    assert.equal(f.inserted(),0);
+    assert.equal(f.rolledBack,true);
+  }
+});
+test("deployed first profile creates only validated REAL DNA mapping, broker link and unverified CDS atomically",async()=>{
+  const f=deployedFixture();
+  const result=await f.run();
+  assert.equal(result.userId,owner);
+  assert.equal(f.inserted(),1);
+  assert.equal(f.profile.verificationStatus,"UNVERIFIED");
+  assert.equal(f.verifies,2);
+  assert.equal(f.committed,true);
+  assert.equal(f.links.length,1);
+  const retry=await f.run();
+  assert.equal(retry.id,result.id);
+  assert.equal(f.inserted(),1);
+  assert.equal(f.links.length,1);
+});
+test("deployed missing/Practice/foreign DNA or preexisting orphan portfolio cannot create a first profile",async()=>{
+  for(const options of [{dna:null},{dna:{...dnaRow,product_scope:"PRACTICE"}},
+    {dna:{...dnaRow,owner_id:foreign}},{preexistingAssets:true}]){
+    const f=deployedFixture(options);
+    await assert.rejects(f.run());
+    assert.equal(f.profile,null);
+    assert.equal(f.rolledBack,true);
+    assert.equal(f.links.length,0);
+  }
+});
+test("deployed final persisted grant recheck and unexpected broker conflict roll back compatibility row and link",async()=>{
+  for(const opts of [{failRecheck:true},{brokerConflict:true}]){
+    const f=deployedFixture(opts);
+    await assert.rejects(f.run());
+    assert.equal(f.profile,null);
+    assert.equal(f.links.length,0);
+    assert.equal(f.rolledBack,true);
+    assert.equal(f.committed,false);
+  }
+});
+test("route passes only authenticated session grant context to the existing broker transaction",()=>{
+  const route=readFileSync(new URL("../../src/modules/broker-links/brokerLinks.routes.js",import.meta.url),"utf8");
+  const service=readFileSync(new URL("../../src/modules/broker-links/brokerLinks.service.js",import.meta.url),"utf8");
+  assert.match(route,/req\.realAccess/);
+  assert.match(route,/req\.authSession/);
+  assert.match(route,/session\?\.userId === req\.user\.id/);
+  assert.match(route,/access\.sessionId === session\.id/);
+  assert.match(route,/token: req\.get\("X-Real-Grant"\)/);
+  assert.match(route,/addBrokerLink\(req\.user\.id, req\.body, realAuthority\)/);
+  assert.match(service,/addBrokerLink\(userId, payload, realAuthority\)/);
+  assert.match(service,/cdsNumber: payload\?\.cdsNumber,\s*realAuthority/);
+  assert.doesNotMatch(service,/payload\?\.realAuthority/);
 });

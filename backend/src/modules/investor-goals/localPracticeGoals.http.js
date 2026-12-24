@@ -1,4 +1,6 @@
 // Local UAT only. The authenticated investor DNA router supplies authRequired + USER.
+import {deployedPractice,assertDeployedPracticeEnabled,checkDeployedPracticeAddresses,
+  checkDeployedPracticeTarget,recheckPracticeRuntime} from "../auth/deployedPracticePolicy.js";
 import { lookup as resolveHost } from "node:dns/promises";
 import { createPracticeGoalRepository, validatePracticeGoalCommand } from "./practiceGoalDetails.repository.candidate.js";
 
@@ -7,6 +9,7 @@ const hosts=new Set(["localhost","127.0.0.1","::1"]);
 const loopback=new Set(["127.0.0.1","::1"]);
 function fail(code){const error=new Error(code);error.code=code;throw error;}
 export function assertLocalPracticeGoalsEnabled(env=process.env,pool){
+  if(deployedPractice(env))return assertDeployedPracticeEnabled(env,pool);
   if(env.PRACTICE_LOCAL_GOALS_ENABLED!=="true" ||
     env.NODE_ENV!=="development" || env.UAT_RELEASE!=="HOLD" ||
     env.REAL_DEPLOYED_UAT_ENABLED==="true" || env.RAILWAY_ENVIRONMENT!=null ||
@@ -27,9 +30,11 @@ export function createLocalPracticeGoalsService({pool,env=process.env,lookup=res
   async function perform(owner,input,write){
     if(typeof owner!=="string"||!uuid.test(owner))fail("PRACTICE_GOAL_OWNER_REQUIRED");
     const command=write?validatePracticeGoalCommand(input):null;
+    const deployed=deployedPractice(env);
     const host=assertLocalPracticeGoalsEnabled(env,pool);
     const addresses=await lookup(host,{all:true});
-    if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))
+    if(deployed)checkDeployedPracticeAddresses(addresses);
+    else if(!Array.isArray(addresses)||!addresses.length||addresses.some(a=>!loopback.has(a.address)))
       fail("PRACTICE_GOALS_LOCAL_ONLY");
     const client=await pool.connect();
     let began=false,commitAttempted=false,discard=true;
@@ -41,7 +46,8 @@ export function createLocalPracticeGoalsService({pool,env=process.env,lookup=res
       const target=(await client.query(`SELECT current_database() AS database_name,
         host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
         current_setting('transaction_read_only') AS read_only`)).rows;
-      if(target?.length!==1||target[0].database_name!=="gatecep_trader"||
+      if(deployed)checkDeployedPracticeTarget(target,addresses,write);
+      else if(target?.length!==1||target[0].database_name!=="gatecep_trader"||
         target[0].server_port!==5432||target[0].read_only!==(write?"off":"on")||
         !addresses.some(a=>a.address===target[0].server_address))fail("PRACTICE_GOALS_LOCAL_ONLY");
       const lock=write?" FOR SHARE":"";
@@ -57,7 +63,7 @@ export function createLocalPracticeGoalsService({pool,env=process.env,lookup=res
       const repo=createPracticeGoalRepository({query:(sql,args)=>client.query(sql,args)});
       const result=write?await repo.save(owner,command):await repo.list(owner);
       // Recheck the runtime interlock before finalizing the transaction.
-      assertLocalPracticeGoalsEnabled(env,pool);
+      recheckPracticeRuntime(env,pool,deployed,host,assertLocalPracticeGoalsEnabled);
       if(write){
         commitAttempted=true;
         try{await client.query("COMMIT");}catch{fail("PRACTICE_GOAL_COMMIT_UNCONFIRMED");}

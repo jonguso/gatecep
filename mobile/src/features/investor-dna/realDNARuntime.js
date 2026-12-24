@@ -1,3 +1,4 @@
+import {deployedRealPlanningRequested} from "../../config/deployedInvestorWebPolicy.js";
 // Local web UAT opt-in, bound to existing session and password-only REAL grant.
 import {getStoredUser,getStoredAccessToken} from "../auth/storage/authStorage";
 import {readProductMode} from "../auth/realProductModeSession.uat01k1";
@@ -6,8 +7,8 @@ import {createRealDNAClient} from "./api/realDNAClient";
 import {buildScopedRealInvestorContext} from "./realDNAContext";
 
 export function persistentRealDNAEnabled(){
- return process.env.EXPO_PUBLIC_REAL_LOCAL_DNA_ENABLED==="true"&&
-   ["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin);
+ return deployedRealPlanningRequested()||(process.env.EXPO_PUBLIC_REAL_LOCAL_DNA_ENABLED==="true"&&
+   ["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin));
 }
 export async function readRealDNAMode(){
  const token=await getStoredAccessToken();return token?readProductMode(token):null;

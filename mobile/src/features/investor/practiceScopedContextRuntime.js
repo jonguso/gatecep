@@ -1,3 +1,4 @@
+import {deployedPracticeRequested,assertPracticeWebRuntime} from "../../config/deployedInvestorWebPolicy.js";
 // Combined Practice UAT only. The legacy/funding-only and REAL loaders
 // are untouched; never infer a product switch from a cache marker.
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -6,6 +7,7 @@ import { readProductMode } from "../auth/realProductModeSession.uat01k1";
 import { persistentPracticeOmsEnabled } from "../../services/trade/practiceOmsFrontendAdapter";
 import { legacyPracticeKeyHeld } from "./practiceLegacyWriterBoundary";
 import { createScopedPracticeContextReader,assertScopedPracticeSession } from "./practiceScopedContext";
+import {API_URL} from "../../config/apiConfig";
 const isLocal=()=>["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin);
 async function readSession(){
  const [user,token]=await Promise.all([getStoredUser(),getStoredAccessToken()]);
@@ -21,7 +23,8 @@ const reader=createScopedPracticeContextReader({
  }
 });
 export async function verifyScopedPracticeSession(session){
- if(!isLocal()||!persistentPracticeOmsEnabled())throw Error("PRACTICE_OMS_ACTIVATION_REQUIRED");
+ if(!persistentPracticeOmsEnabled())throw Error("PRACTICE_OMS_ACTIVATION_REQUIRED");
+ assertPracticeWebRuntime(API_URL);
  return assertScopedPracticeSession(await readSession(),session);
 }
 export async function verifyRestoredPracticeContext(session,record,bundle){
@@ -29,7 +32,7 @@ export async function verifyRestoredPracticeContext(session,record,bundle){
  return reader(session,record,bundle);
 }
 export async function loadScopedPracticeContextIfEnabled(){
- if(!isLocal())return null;
+ if(!isLocal()&&!deployedPracticeRequested()&&!globalThis.location?.origin?.startsWith("https://"))return null;
  const session=await readSession();
  if(session.productMode==="REAL")return null;
  if(!persistentPracticeOmsEnabled()){
@@ -37,5 +40,6 @@ export async function loadScopedPracticeContextIfEnabled(){
      throw Error("PRACTICE_OMS_ACTIVATION_REQUIRED");
    return null;
  }
+ assertPracticeWebRuntime(API_URL);
  return reader(assertScopedPracticeSession(session));
 }

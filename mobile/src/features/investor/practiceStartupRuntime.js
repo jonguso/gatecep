@@ -1,3 +1,4 @@
+import {deployedPracticeRequested,assertPracticeWebRuntime} from "../../config/deployedInvestorWebPolicy.js";
 import { verifyRestoredPracticeContext, verifyScopedPracticeSession } from "./practiceScopedContextRuntime";
 import { persistentPracticeOmsEnabled } from "../../services/trade/practiceOmsFrontendAdapter";
 import { restoreServerPracticeOmsAtStartup } from "./practiceServerOmsRuntime";
@@ -26,11 +27,13 @@ async function restoreCombinedAtStartup(session){
   });
   return bridge.startup(session.ownerId);
 }
-const starterEnabled=owner=>persistentPracticeOmsEnabled()&&
-  process.env.EXPO_PUBLIC_PRACTICE_LOCAL_STARTER_ENABLED==="true"&&
-  typeof owner==="string"&&owner===process.env.EXPO_PUBLIC_PRACTICE_LOCAL_STARTER_OWNER_ID;
+const starterEnabled=owner=>persistentPracticeOmsEnabled()&&typeof owner==="string"&&
+  (deployedPracticeRequested()||
+    (process.env.EXPO_PUBLIC_PRACTICE_LOCAL_STARTER_ENABLED==="true"&&
+      owner===process.env.EXPO_PUBLIC_PRACTICE_LOCAL_STARTER_OWNER_ID));
 async function verifyStarterSession(session){
   if(!starterEnabled(session?.ownerId))throw Error("PRACTICE_STARTER_NOT_ENABLED");
+  assertPracticeWebRuntime(API_URL);
   return verifyScopedPracticeSession(session);
 }
 const starterClient=createPracticeStarterClient({apiUrl:API_URL,fetchImpl:(url,options)=>fetch(url,options),

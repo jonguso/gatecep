@@ -1,3 +1,4 @@
+import {assertPracticeWebRuntime} from "../../config/deployedInvestorWebPolicy.js";
 // Prepared runtime; no consumer is connected and no command runs at import.
 import {API_URL} from "../../config/apiConfig";
 import {getStoredUser,getStoredAccessToken} from "../auth/storage/authStorage";
@@ -6,8 +7,7 @@ import {createServerPracticeOmsCoordinator} from "./practiceServerOmsCoordinator
 const oms=createServerPracticeOmsCoordinator({
   apiUrl:API_URL,
   assertLocalWeb:()=>{
-    if(!["http://localhost:8081","http://127.0.0.1:8081"].includes(globalThis.location?.origin))
-      throw Error("PRACTICE_OMS_LOCAL_ONLY");
+    assertPracticeWebRuntime(API_URL);
   },
   getStorage:()=>globalThis.localStorage,
   withLock:(name,work)=>{
