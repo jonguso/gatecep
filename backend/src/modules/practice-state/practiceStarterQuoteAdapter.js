@@ -6,7 +6,11 @@ export function projectVerifiedPracticeStarterQuotes(cache,env=process.env,now=D
     assertDeployedPracticeEnabled(env);
     const provider=env.PRACTICE_DEPLOYED_QUOTE_PROVIDER;
     check(typeof provider==="string"&&/^[A-Z][A-Z0-9_-]{1,63}$/.test(provider)&&
-      !/(?:LOCAL|MOCK|DEMO|TEST|UNKNOWN|SYNTHETIC)/.test(provider)&&cache?.provider===provider&&
+      // Production publishes verified NSE EOD prices under this historical cache name.
+      // Permit that one LOCAL identifier only with its exact approved upstream provenance.
+      (provider==="LOCAL_VERIFIED_EOD"
+        ? cache?.upstreamSource==="APIFY_NSE_KENYA_MARKET_DATA"
+        : !/(?:LOCAL|MOCK|DEMO|TEST|UNKNOWN|SYNTHETIC)/.test(provider))&&cache?.provider===provider&&
       cache.valuationEligible===true&&typeof cache.marketDate==="string"&&
       /^\d{4}-\d{2}-\d{2}$/.test(cache.marketDate)&&Number.isFinite(Date.parse(cache.marketDate))&&
       new Date(cache.marketDate).toISOString().slice(0,10)===cache.marketDate&&

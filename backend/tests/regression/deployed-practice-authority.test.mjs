@@ -57,6 +57,84 @@ test("deployed starter prices use only configured verified market cache and pres
   assert.throws(()=>projectVerifiedPracticeStarterQuotes(cache,{...deployed,PRACTICE_DEPLOYED_QUOTE_PROVIDER:undefined},now),/QUOTES_UNAVAILABLE/);
 });
 
+const verifiedEodProvider="LOCAL_VERIFIED_EOD";
+const verifiedEodUpstream="APIFY_NSE_KENYA_MARKET_DATA";
+const verifiedEodEnv={...deployed,PRACTICE_DEPLOYED_QUOTE_PROVIDER:verifiedEodProvider};
+const verifiedEodNow=Date.parse("2026-12-23T23:00:00Z");
+const verifiedEodCache=()=>({provider:verifiedEodProvider,upstreamSource:verifiedEodUpstream,
+  valuationEligible:true,marketDate:"2026-12-23",count:7,
+  data:[["SCOM",32.5],["KEGN",10],["EQTY",93.5],["EABL",273.5],["COOP",36.3],
+    ["GLD",4405],["SMWF",914]].map(([symbol,price])=>({symbol,price}))});
+
+test("deployed starter accepts exactly configured verified EOD cache with approved upstream and preserves actual provenance",()=>{
+  const cache=verifiedEodCache(),before=structuredClone(cache);
+  const projection=projectVerifiedPracticeStarterQuotes(cache,verifiedEodEnv,verifiedEodNow);
+  assert.deepEqual(projection,{source:"DEPLOYED_VERIFIED_MARKET",provider:verifiedEodProvider,
+    asOf:cache.marketDate,rows:cache.data});
+  assert.notEqual(projection.rows,cache.data);
+  assert.deepEqual(cache,before);
+});
+test("verified EOD exception refuses missing, foreign, modified or unverified upstream provenance",()=>{
+  for(const upstreamSource of [undefined,null,"","APIFY","APIFY_NSE_KENYA_MARKET_DATA_TEST",
+    "apify_nse_kenya_market_data","APIFY_NSE_KENYA_MARKET_DATA ","MOCK","MYSTOCKS_MANUAL_EXPORT",{}]){
+    assert.throws(()=>projectVerifiedPracticeStarterQuotes({...verifiedEodCache(),upstreamSource},
+      verifiedEodEnv,verifiedEodNow),/QUOTES_UNAVAILABLE/);
+  }
+});
+test("verified EOD exception does not bypass deployment identity, explicit provider selection or forbidden provider names",()=>{
+  for(const provider of [undefined,"","NSE_VERIFIED","LOCAL_OTHER","LOCAL_VERIFIED_EOD_TEST",
+    "LOCAL_VERIFIED_EOD_EXTRA","UNKNOWN","MOCK_MARKET","DEMO_MARKET","TEST_MARKET","SYNTHETIC_MARKET"]){
+    assert.throws(()=>projectVerifiedPracticeStarterQuotes(verifiedEodCache(),
+      {...verifiedEodEnv,PRACTICE_DEPLOYED_QUOTE_PROVIDER:provider},verifiedEodNow),/QUOTES_UNAVAILABLE/);
+    if(provider!=="NSE_VERIFIED"){
+      assert.throws(()=>projectVerifiedPracticeStarterQuotes({...verifiedEodCache(),provider},
+        {...verifiedEodEnv,PRACTICE_DEPLOYED_QUOTE_PROVIDER:provider},verifiedEodNow),/QUOTES_UNAVAILABLE/);
+    }
+  }
+  for(const patch of [{NODE_ENV:"development"},{UAT_RELEASE:"HOLD"},{REAL_LOCAL_UAT_ENABLED:"true"},
+    {GATECEP_UAT_PROJECT_ID:"wrong"},{GATECEP_UAT_ENVIRONMENT_ID:"wrong"}]){
+    assert.throws(()=>projectVerifiedPracticeStarterQuotes(verifiedEodCache(),
+      {...verifiedEodEnv,...patch},verifiedEodNow),/PRACTICE_DEPLOYED_TARGET_REQUIRED/);
+  }
+});
+test("verified EOD exception retains eligibility, date freshness, bounded data and count checks",()=>{
+  for(const patch of [{valuationEligible:false},{valuationEligible:"true"},{marketDate:undefined},
+    {marketDate:"2026-02-30"},{marketDate:"2026-12-24"},{marketDate:"2026-12-16"},
+    {count:6},{count:"7"},{data:[]},{data:null},{count:5001,data:Array(5001).fill({symbol:"SCOM",price:1})}]){
+    assert.throws(()=>projectVerifiedPracticeStarterQuotes({...verifiedEodCache(),...patch},
+      verifiedEodEnv,verifiedEodNow),/QUOTES_UNAVAILABLE/);
+  }
+  const midnight=Date.parse("2026-12-23T00:00:00Z");
+  const boundary={...verifiedEodCache(),marketDate:"2026-12-16"};
+  assert.equal(projectVerifiedPracticeStarterQuotes(boundary,verifiedEodEnv,midnight).asOf,"2026-12-16");
+  assert.throws(()=>projectVerifiedPracticeStarterQuotes(boundary,verifiedEodEnv,midnight+1),/QUOTES_UNAVAILABLE/);
+});
+test("local verified EOD behavior remains backward compatible and distinct from deployed authority",()=>{
+  const cache=verifiedEodCache();
+  delete cache.upstreamSource;
+  const local={...verifiedEodEnv,PRACTICE_DEPLOYED_PERSISTENCE_ENABLED:"false"};
+  assert.deepEqual(projectVerifiedPracticeStarterQuotes(cache,local,verifiedEodNow),
+    {source:"LOCAL_VERIFIED_EOD",asOf:cache.marketDate,rows:cache.data});
+  assert.throws(()=>projectVerifiedPracticeStarterQuotes(cache,verifiedEodEnv,verifiedEodNow),/QUOTES_UNAVAILABLE/);
+});
+test("approved EOD projection feeds unchanged starter allocation with KES 10000 conserved",()=>{
+  const owner="11111111-1111-4111-8111-111111111111";
+  const dna=buildInvestorDNARecord({goal:"WEALTH_GROWTH",timeHorizon:"10_PLUS_YEARS",
+    marketDrop:"BUY_MORE",contribution:"MONTHLY",experience:"ADVANCED",amount:25000});
+  const record={dna:{...dna,id:"DNA-"+owner,userId:owner,productScope:"PRACTICE",updatedAt:"2026-12-23T00:00:00Z"},
+    wealthBlueprint:generateWealthBlueprint(dna)};
+  const cache=verifiedEodCache(),quote=projectVerifiedPracticeStarterQuotes(cache,verifiedEodEnv,verifiedEodNow);
+  const plan=buildPracticeStarterPreview(owner,record,quote);
+  assert.equal(plan.quoteSource,"DEPLOYED_VERIFIED_MARKET");
+  assert.equal(plan.quoteProvider,verifiedEodProvider);
+  assert.equal(plan.startingAmount,10000);
+  assert(plan.holdings.length>0);
+  assert.equal(Math.round((plan.availableCash+plan.investedAmount)*100),1000000);
+  const dup={...cache,count:8,data:[...cache.data,cache.data[0]]};
+  assert.throws(()=>buildPracticeStarterPreview(owner,record,
+    projectVerifiedPracticeStarterQuotes(dup,verifiedEodEnv,verifiedEodNow)),/DUPLICATE_QUOTE/);
+});
+
 {
 const owner="11111111-1111-4111-8111-111111111111",other="22222222-2222-4222-8222-222222222222";
 const time="2026-12-23T00:00:00.000Z";
@@ -149,6 +227,25 @@ test("new active investor with unverified contacts creates DNA, confirms KES 100
   assert.equal((await f.starter.status(owner)).status,"READY");
   assert.equal((await f.dnaService.createIfAbsent(owner,answers)).created,false);
   assert.deepEqual(f.db,before);assert.equal(f.commits,2);
+});
+test("approved EOD starter confirms one persistent virtual opening balance and restores without a second credit",async()=>{
+  const f=fixture({hasDna:false});
+  f.env.PRACTICE_DEPLOYED_QUOTE_PROVIDER=verifiedEodProvider;
+  f.quotes=projectVerifiedPracticeStarterQuotes(verifiedEodCache(),f.env,verifiedEodNow);
+  assert.equal((await f.starter.status(owner)).status,"WELCOME_REQUIRED");
+  assert.equal((await f.dnaService.createIfAbsent(owner,answers)).created,true);
+  const plan=await preview(f);
+  assert.equal(plan.quoteSource,"DEPLOYED_VERIFIED_MARKET");
+  assert.equal(plan.quoteProvider,verifiedEodProvider);
+  assert.equal(plan.startingAmount,10000);
+  assert.equal((await f.starter.confirm(owner,confirmation(plan))).created,true);
+  const saved=structuredClone(f.db);
+  assert.equal((await f.starter.confirm(owner,confirmation(plan))).created,false);
+  assert.equal((await f.starter.status(owner)).status,"READY");
+  assert.deepEqual(f.db,saved);
+  assert.equal(f.commits,2);
+  assert.equal(f.db.state.state_origin,"SERVER_INITIALIZED");
+  assert.equal(f.db.oms.execution_raw,null);
 });
 test("older missing investor, ADMIN, partial state and held starter never create DNA or portfolio",async()=>{
   const f=fixture({hasDna:false});f.auth.account_created_at="2019-12-31T00:00:00Z";
