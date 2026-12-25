@@ -7,6 +7,7 @@ import { generateCoachDashboardInsights } from "../../services/domain/coach/Coac
 import { generateIntelligentRecommendations } from "../../services/domain/coach/CoachIntelligenceService.js";
 import { getCashSummary } from "../cash/cash.service.js";
 import { getBrokerLinks } from "../broker-links/brokerLinks.service.js";
+import { readCoachDecisionContext, buildCoachDecisionAdvisory } from "./coachDecisionAdvisory.js";
 
 const router = express.Router();
 const voiceUpload = multer({
@@ -28,7 +29,7 @@ function money(value) {
   return n(value).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function buildFloatingCoachAnswer({ question, portfolio, cashData, brokers, screenContext = {} }) {
+function buildFloatingCoachAnswer({ question, portfolio, cashData, brokers, screenContext = {}, decisionContext = null }) {
   const text = String(question || "").trim();
   const lower = text.toLowerCase();
   const holdings = portfolio?.holdings || [];
@@ -38,6 +39,7 @@ function buildFloatingCoachAnswer({ question, portfolio, cashData, brokers, scre
   const performance = calculatePortfolioPerformance(holdings);
   const sectors = performance?.allocation || [];
   const largestSector = sectors[0] || null;
+  if (decisionContext) return buildCoachDecisionAdvisory({ context: decisionContext, holdings: portfolio?.holdings, cashData, largestSector });
   const largestHolding = [...(performance?.holdings || [])].sort((a, b) => n(b.value) - n(a.value))[0] || null;
   const insights = generateCoachDashboardInsights({ holdings, brokers, largestHolding, largestSector, totalCash, netWorth, gainPct: n(portfolio?.gainPct) });
   const intelligence = generateIntelligentRecommendations({ portfolio, performance, cashData, brokers });
@@ -195,13 +197,15 @@ router.post("/ask", authRequired, async (req, res) => {
     const question = String(req.body?.question || "").trim();
     if (!question) return res.status(400).json({ ok: false, error: "A Coach G question is required." });
     if (question.length > 500) return res.status(400).json({ ok: false, error: "Keep Coach G questions under 500 characters." });
+    const decision = readCoachDecisionContext(req.body?.screenContext?.decisionContext);
+    if (!decision.valid) return res.status(400).json({ ok: false, code: "COACH_DECISION_CONTEXT_INVALID", error: "Invalid advisory decision context." });
 
     const [portfolio, cashData, brokers] = await Promise.all([
       getPortfolioSummary(req.user.id),
       getCashSummary(req.user.id),
       getBrokerLinks(req.user.id)
     ]);
-    const result = buildFloatingCoachAnswer({ question, portfolio, cashData, brokers, screenContext: req.body?.screenContext || {} });
+    const result = buildFloatingCoachAnswer({ question, portfolio, cashData, brokers, screenContext: req.body?.screenContext || {}, decisionContext: decision.context });
     return res.json({ ok: true, ...result, readOnly: true, source: "AUTHENTICATED_REAL_CONTEXT" });
   } catch (error) {
     return res.status(500).json({ ok: false, error: error.message });

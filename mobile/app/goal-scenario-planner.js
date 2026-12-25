@@ -1,14 +1,25 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 
 import { loadRealCurrentInvestorWealthJourney } from "../src/features/wealth-journey/realWealthJourneyRuntime";
 import { loadUnifiedPortfolioRuntime } from "../src/portfolio/unifiedPortfolioApi";
 import { buildGoalDiversificationScenario } from "../src/features/wealth-journey/goalDiversificationScenarioService";
+import { readRecoveryOptionContext, initialRecoveryProposal, buildRecoveryOptionProjection } from "../src/features/wealth-journey/goalRecoveryOptionScenarioService";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
 export default function GoalScenarioPlanner() {
+  const params = useLocalSearchParams();
+  const serialized = JSON.stringify(params);
+  const context = useMemo(() => readRecoveryOptionContext(JSON.parse(serialized)), [serialized]);
+  if (params.recoveryOption !== undefined) {
+    return <RecoveryOptionSimulation key={JSON.stringify([context.option, context.origin])} context={context} />;
+  }
+  return <StandardGoalScenarioPlanner />;
+}
+
+function StandardGoalScenarioPlanner() {
   const { width: viewportWidth } = useWindowDimensions();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -20,6 +31,7 @@ export default function GoalScenarioPlanner() {
   const [annualReturn, setAnnualReturn] = useState("8");
   const [defensiveTarget, setDefensiveTarget] = useState("5");
   const [sectorTargets, setSectorTargets] = useState({});
+  const [scenarioAsOfDate, setScenarioAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   async function load() {
     try {
@@ -44,6 +56,7 @@ export default function GoalScenarioPlanner() {
       setMonthlyContribution(String(resolvedGoal.monthlyContribution || 0));
       setPortfolio(realPortfolio);
       setSectorTargets({});
+      setScenarioAsOfDate(new Date().toISOString().slice(0, 10));
     } catch (loadError) {
       setError(loadError?.message || "Unable to build the goal scenario.");
     } finally {
@@ -62,8 +75,9 @@ export default function GoalScenarioPlanner() {
     annualReturnPercentage: annualReturn,
     defensiveTargetPercentage: defensiveTarget,
     currentDefensiveValue: defensiveValue(portfolio?.holdings),
+    asOfDate: scenarioAsOfDate,
     sectors: sectorRows.map((row) => ({ ...row, targetPercentage: sectorTargets[row.sector] }))
-  }), [portfolio, targetAmount, targetDate, monthlyContribution, annualReturn, defensiveTarget, sectorRows, sectorTargets]);
+  }), [portfolio, targetAmount, targetDate, monthlyContribution, annualReturn, defensiveTarget, sectorRows, sectorTargets, scenarioAsOfDate]);
 
   const canContinue = !loading && !error && scenario?.valid === true;
 
@@ -73,6 +87,8 @@ export default function GoalScenarioPlanner() {
       pathname: "/goal-recovery-choice",
       params: {
         scenario: "goal-aware",
+        scenarioAsOfDate,
+        scenarioCurrentValue: String(scenario?.trajectory?.currentValue ?? ""),
         goalName: goal?.name || "Financial Goal",
         targetAmount: String(targetAmount),
         targetDate: String(targetDate),
@@ -159,6 +175,95 @@ export default function GoalScenarioPlanner() {
       <InvestorJourneyNavigation stage="scenario" onRefresh={load} refreshing={loading} onNext={continueToRecommendations} nextDisabled={!canContinue} nextLabel="Continue with this scenario" />
     </ScrollView>
   );
+}
+
+// The existing REAL simulator route, portfolio authority, styling and projection engine
+// are reused. All edits here are temporary and cannot update a saved goal or trade.
+function RecoveryOptionSimulation({ context }) {
+  const { width } = useWindowDimensions();
+  const [loading, setLoading] = useState(context.valid);
+  const [error, setError] = useState(context.valid ? "" : context.message);
+  const [evidence, setEvidence] = useState(null);
+  const [monthly, setMonthly] = useState("");
+  const [date, setDate] = useState("");
+  const [notice, setNotice] = useState(null);
+  useEffect(() => {
+    if (!context.valid) return;
+    let active = true;
+    (async () => {
+      try {
+        // Match the standard simulator's authenticated REAL read path.
+        const [, portfolio] = await Promise.all([loadRealCurrentInvestorWealthJourney(), loadUnifiedPortfolioRuntime({ broker: "ALL" })]);
+        if (!active) return;
+        const nextEvidence = { currentValue: portfolio?.summary?.netWorth ?? portfolio?.netWorth ?? portfolio?.summary?.totalValue,
+          currentDefensiveValue: defensiveValue(portfolio?.holdings), sectors: groupSectors(portfolio?.holdings) };
+        const proposal = initialRecoveryProposal(context, nextEvidence);
+        if (!proposal.valid) { setError(proposal.message); return; }
+        setEvidence(nextEvidence);
+        setMonthly(String(proposal.monthlyContribution));
+        setDate(proposal.targetDate || "");
+        setNotice(proposal.notice || null);
+      } catch { if (active) setError("Unable to load the authenticated REAL planning evidence. Return and try again."); }
+      finally { if (active) setLoading(false); }
+    })();
+    return () => { active = false; };
+  }, [context]);
+  const projection = useMemo(() => evidence ? buildRecoveryOptionProjection(context, evidence, { monthlyContribution: monthly, targetDate: date }) : null,
+    [context, evidence, monthly, date]);
+  const b = context.baseline;
+  const title = { MONTHLY: "Monthly Contribution Simulation", TIMELINE: "Timeline Simulation", BALANCED: "Balanced Recovery Simulation" }[context.option] || "Goal Recovery Simulator";
+  function backToChoices() { router.replace({ pathname: "/goal-recovery-choice", params: context.origin }); }
+  return <ScrollView style={styles.screen} contentContainerStyle={[styles.content, width >= 720 && styles.av3bContentWide, width < 720 && styles.av3bContentCompact, width < 480 && styles.av3bContentNarrow]}>
+    <InvestorTopChromeHeader compact={width < 720} testID="goal-recovery-option-top-chrome">
+      <Text style={styles.eyebrow}>COACH G • SIMULATION ONLY</Text>
+      <Text style={styles.title}>{title}</Text>
+      <Text style={styles.subtitle}>Compare the selected recovery option without changing your saved goal, REAL portfolio or practice account.</Text>
+    </InvestorTopChromeHeader>
+    {loading ? <ActivityIndicator size="large" color="#67e8f9" /> : null}
+    {error ? <View style={styles.warning}><Text style={styles.warningTitle}>Scenario unavailable</Text><Text style={styles.body}>{error}</Text>
+      <Pressable style={styles.preset} onPress={() => router.replace("/goal-scenario-planner")}><Text style={styles.presetText}>Recalculate from the Goal Recovery Simulator</Text></Pressable></View> : null}
+    {!loading && !error && evidence && b ? <>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>{context.goalName}</Text>
+        <Text style={styles.muted}>Originating assumptions as of {b.asOfDate} · illustrative annual return {b.annualReturnPercentage}%</Text>
+        <View style={styles.metrics}>
+          <Metric label="Unchanged target" value={`KES ${money(b.targetAmount)}`} />
+          <Metric label="Original target date" value={b.targetDate} />
+          <Metric label="Original monthly contribution" value={`KES ${money(b.monthlyContribution)}`} />
+          <Metric label="Original projected shortfall" value={`KES ${money(b.projectedShortfall)}`} />
+        </View>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Compare recovery assumptions</Text>
+        {context.option !== "TIMELINE" ? <Field label="Simulated monthly contribution (KES)" value={monthly} onChangeText={setMonthly} numeric /> : <Metric label="Unchanged monthly contribution" value={`KES ${money(b.monthlyContribution)}`} />}
+        {context.option !== "MONTHLY" ? <Field label="Simulated target date (YYYY-MM-DD)" value={date} onChangeText={setDate} /> : <Metric label="Unchanged target date" value={b.targetDate} />}
+        {context.option === "BALANCED" ? <Text style={styles.muted}>Starting contribution is an illustrative midpoint between the current contribution and monthly-only requirement.</Text> : null}
+        {notice ? <Text style={styles.warningText}>{notice}</Text> : null}
+      </View>
+      {projection?.valid ? <>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Goal impact</Text>
+          <View style={styles.metrics}>
+            <Metric label="Original projected value" value={`KES ${money(b.projectedValue)}`} />
+            <Metric label="Simulated projected value" value={`KES ${money(projection.trajectory.projectedValue)}`} />
+            <Metric label="Remaining goal shortfall" value={`KES ${money(projection.goalGap)}`} danger={projection.goalGap > 0} />
+            <Metric label="Simulated additional monthly" value={`KES ${money(projection.trajectory.monthlyContribution - b.monthlyContribution)}`} />
+            <Metric label="Simulated months remaining" value={String(projection.trajectory.monthsRemaining)} />
+          </View>
+          <Text style={projection.goalGap > 0 ? styles.warningText : styles.successText}>{projection.goalGap > 0 ? "This simulation still has a projected shortfall." : "This simulation reaches the goal under these assumptions. Returns are not guaranteed."}</Text>
+        </View>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Illustrative contribution routing</Text>
+          <RouteRow label="Verified MMF / fixed income" value={projection.contributionPlan.defensive} compact={width < 520} />
+          <RouteRow label="Underweight equity sectors" value={projection.contributionPlan.equitySectors} compact={width < 520} />
+          <RouteRow label="Total planned contributions" value={projection.contributionPlan.total} compact={width < 520} />
+          {projection.sectorPlan.map(row => <View key={row.sector} style={styles.sectorRow}><Text style={styles.sectorName}>{row.sector}</Text><Text style={styles.muted}>{row.currentPercentage.toFixed(1)}% → {row.simulatedPercentage.toFixed(1)}%</Text></View>)}
+        </View>
+      </> : <View style={styles.warning}><Text style={styles.warningTitle}>Scenario unavailable</Text><Text style={styles.body}>{projection?.message || "Enter valid assumptions for this recovery option."}</Text></View>}
+      <View style={styles.warning}><Text style={styles.warningTitle}>Simulation safeguards</Text><Text style={styles.body}>No trades, transfers, goal updates, contribution changes, or REAL portfolio changes have been made. Coach G remains available separately from the top-right control.</Text></View>
+    </> : null}
+    <Pressable style={styles.preset} onPress={backToChoices} testID="goal-recovery-option-back"><Text style={styles.presetText}>‹ Back to Recovery Choices</Text></Pressable>
+  </ScrollView>;
 }
 
 function Field({ label, value, onChangeText, numeric }) { return <View style={[styles.field, styles.av3bField, styles.av3ahField]}><Text style={styles.inputLabel}>{label}</Text><TextInput style={styles.input} value={value} onChangeText={onChangeText} keyboardType={numeric ? "decimal-pad" : "default"} /></View>; }

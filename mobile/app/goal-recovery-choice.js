@@ -5,8 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View,
 import { router, useLocalSearchParams } from "expo-router";
 import { getRecoveryInputIssue, scenarioNumber } from "../src/features/wealth-journey/goalScenarioValidityPolicy";
 import { calculatePreserveGoalFundingNeed } from "../src/features/wealth-journey/preserveGoalRecoveryService";
-import { startDecisionConversation } from "../src/features/trading/coachGDecisionConversationSession";
-import { requestFloatingCoachGOpen } from "../src/features/trading/floatingCoachGActivationService";
+import { buildRecoveryOptionRoute } from "../src/features/wealth-journey/goalRecoveryOptionScenarioService";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
 function first(params,names=[]){for(const name of names){const v=params?.[name];if(v!==undefined&&v!==null&&String(v).trim()!=="")return Array.isArray(v)?v[0]:v;}return null;}
@@ -50,26 +49,10 @@ export default function GoalRecoveryChoice(){
     }});
   }
 
-  function discuss(option){
+  function simulateRecovery(option){
     if (!recoveryAvailable) return;
-    const scenario={source:"COACH_G_RECOVERY",action:"EXPLORE",security:null,amount:null,quantity:null,price:null,
-      investorReason:`${option} recovery for ${goalName}.`,decisionPriority:"GOAL_RECOVERY",
-      goalContext:{goalName,targetAmount,targetDate,monthlyContribution,requiredMonthlyContribution,
-        additionalMonthlyContribution:additionalMonthly,projectedShortfall:fundingNeed?.futureShortfall??projectedShortfall??null,
-        preserveGoalTarget:true},recommendationContext:{recoveryOption:option}};
-    let openingText="",openingQuestion="";
-    if(option==="MONTHLY"){
-      openingText=`Keep ${goalName} and ${targetDate||"the current target date"} unchanged by increasing the monthly contribution from ${money(monthlyContribution)} to ${money(requiredMonthlyContribution)}. That is ${money(additionalMonthly)} more per month under the current planning assumptions.`;
-      openingQuestion="Would that higher monthly contribution be sustainable without putting pressure on short-term liquidity?";
-    } else if(option==="TIMELINE"){
-      openingText=`Keep ${goalName}, the target amount and the current ${money(monthlyContribution)} monthly contribution, but give the goal more time.`;
-      openingQuestion="How much additional time would feel acceptable before we compare timeline alternatives?";
-    } else {
-      openingText=`Use a balanced recovery for ${goalName}: a smaller monthly increase plus a smaller target-date extension.`;
-      openingQuestion="Would you prefer the balanced option to minimize the monthly increase or minimize the date extension?";
-    }
-    startDecisionConversation({scenario,openingText,openingQuestion});
-    requestFloatingCoachGOpen({source:"GOAL_RECOVERY_OPTION",question:openingQuestion,context:scenario});
+    const route = buildRecoveryOptionRoute(params, option);
+    if (route) router.push(route);
   }
 
   return <ScrollView style={styles.screen} contentContainerStyle={[styles.content, av3cWidth >= 720 && { width: "100%", maxWidth: 960, alignSelf: "center" }, av3cWidth < 720 && { paddingHorizontal: 16, paddingBottom: 128 }, av3cWidth < 480 && { paddingHorizontal: 12 }]}>
@@ -101,15 +84,15 @@ export default function GoalRecoveryChoice(){
     <Option title="OPTION 2 · INCREASE MONTHLY CONTRIBUTION"
       headline={`${money(monthlyContribution)} → ${money(requiredMonthlyContribution)}`}
       body={`Increase the monthly contribution by ${money(additionalMonthly)} while keeping the goal target and target date unchanged.`}
-      action="Discuss monthly increase with Coach G" onPress={()=>discuss("MONTHLY")}/>
+      action="Simulate monthly increase" onPress={()=>simulateRecovery("MONTHLY")}/>
 
     <Option title="OPTION 3 · EXTEND THE TIMELINE" headline={`Keep ${money(monthlyContribution)}/month`}
       body="Keep the target amount and current monthly contribution, then compare how much additional time would be required."
-      action="Compare timeline alternatives" onPress={()=>discuss("TIMELINE")}/>
+      action="Compare timeline alternatives" onPress={()=>simulateRecovery("TIMELINE")}/>
 
     <Option title="OPTION 4 · BALANCED RECOVERY" headline="Smaller monthly increase + smaller extension"
       body="Combine a smaller contribution increase with a modest timeline extension so one assumption does not carry the entire recovery plan."
-      action="Build a balanced recovery" onPress={()=>discuss("BALANCED")}/>
+      action="Build a balanced recovery" onPress={()=>simulateRecovery("BALANCED")}/>
 
     </> : <View style={styles.card}>
       <Text style={styles.goal}>{noRecoveryNeeded ? "No recovery needed" : "Scenario unavailable"}</Text>

@@ -58,6 +58,23 @@ export function buildDecisionConversationSummary(s=current){
 export function buildRecommendationPrompt(s=current){
   return ["You are Coach G, GateCEP's AI Wealth Companion.","The investor completed decision discovery and confirmed the summary.",`Scenario: ${describe(s?.scenario)}.`,`Confirmed understanding: ${buildDecisionConversationSummary(s)}`,"Give a concise recommendation using only available authenticated portfolio, goal and risk evidence. Explain trade-offs. Do not invent returns, probabilities, goals, FIFO evidence or broker execution. Do not execute or mutate anything. The decision remains the investor's."].join("\n");
 }
+// The deployed text endpoint is rule-based with a 500-character question limit.
+// Do not send the long model-instruction prompt to this endpoint.
+export function buildDecisionRecommendationRequest(s=current) {
+  if (!s?.summaryConfirmed) throw new Error("Confirm the scenario summary before requesting guidance.");
+  const scenario=s.scenario||{}, facts=s.facts||{};
+  let contextTruncated=false;
+  const bounded=(value,max)=>{const text=clean(value);if(text.length>max)contextTruncated=true;return text.slice(0,max);};
+  const action=upper(scenario.action);
+  const allowed=["BUY","SELL","REDUCE","ADD","INCREASE","HOLD","REBALANCE","EXPLORE","REVIEW"];
+  const recovery=upper(scenario?.recommendationContext?.recoveryOption);
+  const decisionContext={kind:"CONFIRMED_DECISION",action:allowed.includes(action)?action:"EXPLORE",
+    security:bounded(upper(scenario.security),24),priority:bounded(upper(scenario.decisionPriority),64),
+    recoveryOption:["MONTHLY","TIMELINE","BALANCED"].includes(recovery)?recovery:"",
+    reason:bounded(scenario.investorReason,160),outcome:bounded(facts.desiredOutcome||facts.releasedCashPurpose,160),
+    tradeOff:bounded(facts.tradeOff,160),correction:bounded(facts.investorCorrection,160)};
+  return {question:"Review the confirmed advisory decision scenario.",decisionContext:{...decisionContext,contextTruncated}};
+}
 export function startDecisionConversation({scenario,openingText="",openingQuestion=""}={}){
   // PC-030M20AT1 answerable question guard
   const supplied=clean(openingQuestion);

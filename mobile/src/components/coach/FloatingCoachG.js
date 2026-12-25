@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from "expo-audio";
 import * as Speech from "expo-speech";
@@ -6,13 +6,14 @@ import { useGlobalSearchParams, usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "../../features/auth/hooks/useAuth";
+import { subscribePracticeSelection } from "../../features/auth/realProductModeSession.uat01k1";
 import { askFloatingCoachG, transcribeFloatingCoachG } from "../../features/coach/api/floatingCoachApi";
 import { loadCanonicalNseQuotes } from "../../services/markets/canonicalNseQuoteService";
 import {
   subscribeDecisionConversation, getDecisionConversationSession,
   submitDecisionConversationAnswer, requestDecisionConversationSummary,
   correctDecisionConversationSummary, confirmDecisionConversationSummary,
-  completeDecisionRecommendation, buildRecommendationPrompt,
+  completeDecisionRecommendation, buildDecisionRecommendationRequest,
   clearDecisionConversation
 } from "../../features/trading/coachGDecisionConversationSession";
 
@@ -56,6 +57,26 @@ export default function FloatingCoachG() {
   const [speaking, setSpeaking] = useState(false);
   const [decisionSession, setDecisionSession] = useState(() => getDecisionConversationSession()); // PC-030M20AT decision session
   const [decisionInput, setDecisionInput] = useState("");
+  const identityRef = useRef(accessToken);
+  const requestEpoch = useRef(0);
+  function clearRealCoachView() {
+    requestEpoch.current += 1;
+    Speech.stop();
+    setSpeaking(false);
+    setAsking(false);
+    setAnswer(null);
+    setQuestion("");
+    setDecisionInput("");
+    clearDecisionConversation();
+    setOpen(false);
+  }
+  useEffect(() => subscribePracticeSelection(clearRealCoachView), []);
+  useEffect(() => {
+    if (identityRef.current !== accessToken) {
+      identityRef.current = accessToken;
+      clearRealCoachView();
+    }
+  }, [accessToken]);
   const symbol = String(params?.symbol || (pathname.startsWith("/security/") ? pathname.split("/").pop() : "")).trim().toUpperCase();
   /*
    * PC-031M4R5C1
@@ -95,20 +116,29 @@ export default function FloatingCoachG() {
   }
   async function confirmAndRecommend() {
     const session=confirmDecisionConversationSummary(); if(!session)return;
+    const epoch=requestEpoch.current;
+    const isCurrent=()=>requestEpoch.current===epoch&&getDecisionConversationSession()===session;
     try {
       setAsking(true);
-      const result=await askFloatingCoachG({accessToken,question:buildRecommendationPrompt(session),screenContext:await buildScreenContext()});
+      const request=buildDecisionRecommendationRequest(session);
+      const screenContext={...await buildScreenContext(),decisionContext:request.decisionContext};
+      if(!isCurrent())return;
+      const result=await askFloatingCoachG({accessToken,question:request.question,screenContext});
+      if(!isCurrent())return;
       completeDecisionRecommendation(result);
       if(autoSpeak) speakAnswer(result?.answer);
     } catch(error) {
-      completeDecisionRecommendation({answer:error?.message||"Coach G could not complete the recommendation.",confidence:null,evidence:[]});
-    } finally { setAsking(false); }
+      if(isCurrent())completeDecisionRecommendation({answer:error?.message||"Coach G could not complete the recommendation.",confidence:null,evidence:[]});
+    } finally { if(requestEpoch.current===epoch)setAsking(false); }
   }
   const reviewedRecoveryDiscussion =
     decisionSession?.scenario?.recommendationContext?.type ===
       "REVIEWED_DIVERSIFIED_RECOVERY_ALLOCATION" &&
     decisionSession?.scenario?.recommendationContext?.discussionOnly === true &&
     decisionSession?.scenario?.recommendationContext?.preserveReviewedBasket === true;
+
+  const goalRecoveryDiscussion = decisionSession?.scenario?.decisionPriority === "GOAL_RECOVERY" ||
+    ["MONTHLY","TIMELINE","BALANCED"].includes(decisionSession?.scenario?.recommendationContext?.recoveryOption);
 
   function finishReviewedRecoveryDiscussion() {
     clearDecisionConversation();
@@ -117,6 +147,7 @@ export default function FloatingCoachG() {
   }
 
   function continueDecisionSimulation() {
+    if (goalRecoveryDiscussion) { finishReviewedRecoveryDiscussion(); return; }
     const x=decisionSession?.scenario||{};
     const p={mode:"AVERAGE_COST",side:String(x.action||"BUY").toUpperCase(),decisionLab:"1",decisionSource:x.source||"DIRECT"};
     if(x.security)p.symbol=String(x.security).toUpperCase();
@@ -149,16 +180,20 @@ export default function FloatingCoachG() {
   async function ask(promptText = question) {
     const finalQuestion = String(promptText || "").trim();
     if (!finalQuestion) { setAnswer({ answer: "Ask or speak a question first.", confidence: null, evidence: [] }); return; }
+    const epoch=requestEpoch.current;
     try {
       setAsking(true);
       setAnswer(null);
-      const result = await askFloatingCoachG({ accessToken, question: finalQuestion, screenContext: await buildScreenContext() });
+      const screenContext=await buildScreenContext();
+      if(requestEpoch.current!==epoch)return;
+      const result = await askFloatingCoachG({ accessToken, question: finalQuestion, screenContext });
+      if(requestEpoch.current!==epoch)return;
       setAnswer(result);
       if (autoSpeak) speakAnswer(result?.answer);
     } catch (error) {
-      setAnswer({ answer: error?.message || "Coach G is temporarily unavailable.", confidence: null, evidence: [] });
+      if(requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G is temporarily unavailable.", confidence: null, evidence: [] });
     } finally {
-      setAsking(false);
+      if(requestEpoch.current===epoch)setAsking(false);
     }
   }
 
@@ -179,16 +214,18 @@ export default function FloatingCoachG() {
 
   async function stopRecordingAndTranscribe() {
     if (!recording || transcribing) return;
+    const epoch=requestEpoch.current;
     try {
       setRecording(false);
       setTranscribing(true);
       await recorder.stop();
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
       const result = await transcribeFloatingCoachG({ accessToken, uri: recorder.uri, mimeType: Platform.OS === "web" ? "audio/webm" : "audio/m4a" });
+      if(requestEpoch.current!==epoch)return;
       setQuestion(result.transcript);
       await ask(result.transcript);
     } catch (error) {
-      setAnswer({ answer: error?.message || "Coach G could not understand that recording.", confidence: null, evidence: [] });
+      if(requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G could not understand that recording.", confidence: null, evidence: [] });
     } finally {
       setTranscribing(false);
       setRecordingSeconds(0);
@@ -215,7 +252,7 @@ export default function FloatingCoachG() {
               {decisionSession.phase==="DISCOVERY"?<><TextInput value={decisionInput} onChangeText={setDecisionInput} multiline placeholder="Reply to Coach G…" placeholderTextColor="#64748b" style={styles.input}/><View style={styles.actions}><Pressable style={styles.ask} onPress={sendDecisionAnswer}><Text style={styles.askText}>Send reply</Text></Pressable><Pressable style={styles.altButton} onPress={requestDecisionConversationSummary}><Text style={styles.altText}>Summarize now</Text></Pressable></View></>:null}
               {decisionSession.phase==="SUMMARY"?<><TextInput value={decisionInput} onChangeText={setDecisionInput} multiline placeholder="Correction or missing context…" placeholderTextColor="#64748b" style={styles.input}/><View style={styles.actions}><Pressable style={styles.ask} disabled={asking} onPress={confirmAndRecommend}>{asking?<ActivityIndicator color="white"/>:<Text style={styles.askText}>Yes — recommend</Text>}</Pressable><Pressable style={styles.altButton} onPress={()=>{const t=String(decisionInput||"").trim();if(t){correctDecisionConversationSummary(t);setDecisionInput("");}}}><Text style={styles.altText}>Correct summary</Text></Pressable></View></>:null}
               {decisionSession.phase==="RECOMMENDATION_READY"&&asking?<Text style={styles.voiceStatus}>Coach G is evaluating the confirmed scenario…</Text>:null}
-              {decisionSession.phase==="RECOMMENDATION"?<><View style={styles.answerCard}><Text style={styles.answer}>{decisionSession.recommendation?.answer}</Text><Text style={styles.disclaimer}>Recommendation follows confirmed discovery. Educational guidance—not an order. The decision remains yours.</Text></View>{reviewedRecoveryDiscussion?<Pressable style={styles.ask} onPress={finishReviewedRecoveryDiscussion}><Text style={styles.askText}>Done - Return to Reviewed Allocation</Text></Pressable>:<Pressable style={styles.ask} onPress={continueDecisionSimulation}><Text style={styles.askText}>Continue to Simulation</Text></Pressable>}</>:null}
+              {decisionSession.phase==="RECOMMENDATION"?<><View style={styles.answerCard}><Text style={styles.answer}>{decisionSession.recommendation?.answer}</Text><Text style={styles.disclaimer}>Recommendation follows confirmed discovery. Educational guidance—not an order. The decision remains yours.</Text></View>{reviewedRecoveryDiscussion?<Pressable style={styles.ask} onPress={finishReviewedRecoveryDiscussion}><Text style={styles.askText}>Done - Return to Reviewed Allocation</Text></Pressable>:<Pressable style={styles.ask} onPress={continueDecisionSimulation}><Text style={styles.askText}>{goalRecoveryDiscussion ? "Done - Return to Goal Recovery" : "Continue to Simulation"}</Text></Pressable>}</>:null}
               <Pressable style={styles.endDecision} onPress={()=>{clearDecisionConversation();setDecisionInput("");}}><Text style={styles.endDecisionText}>End decision conversation</Text></Pressable>
             </View> : <><View style={styles.promptWrap}>{prompts.map((item) => <Pressable key={item} style={styles.prompt} onPress={() => { setQuestion(item); ask(item); }}><Text style={styles.promptText}>{item}</Text></Pressable>)}</View>
             <TextInput value={question} onChangeText={setQuestion} maxLength={500} multiline placeholder="Ask or speak to Coach G…" placeholderTextColor="#64748b" style={styles.input} />

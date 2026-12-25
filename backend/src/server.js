@@ -359,7 +359,13 @@ app.use((req, res, next) => {
     (req.path === "/real-goals" || req.path === "/real-investor-dna") &&
     (req.method === "GET" || req.method === "POST");
 
+  // Exact read-only REAL Coach G ask; never opens another Coach route or bypasses the grant.
+  const deployedRealCoachAskAllowed =
+    deployedRealUatAuthorized() &&
+    req.method === "POST" && req.path === "/coach/ask";
+
   const allowed =
+    deployedRealCoachAskAllowed ||
     dashboardReadAllowed ||
     deployedUploadAllowed ||
     localBrokerHistoryReadAllowed ||
