@@ -1,5 +1,6 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
+  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,41 +12,130 @@ import { router, useFocusEffect } from "expo-router";
 import { useAuth } from "../src/features/auth/hooks/useAuth";
 import { getCurrentUser } from "../src/features/auth/api/authApi";
 import { getMyRealSubscription } from "../src/features/auth/api/realSubscriptionStatusApi.p9h29f";
-import { getInvestorProfile } from "../src/features/profile/api/investorProfileApi";
-import { loadUnifiedPortfolio } from "../src/portfolio/unifiedPortfolioApi";
-import { getUserCash } from "../src/features/cash/api/userCashApi";
 import { getUserBrokers } from "../src/features/brokers/api/userBrokerApi";
-import { userGetItem } from "../src/services/auth/userStorage";
-import ActiveUserBanner from "../src/components/ActiveUserBanner";
+import { getStoredUser, getStoredAccessToken } from "../src/features/auth/storage/authStorage";
+import { readProductMode, subscribePracticeSelection } from "../src/features/auth/realProductModeSession.uat01k1";
+import { readRealGrant, getRealGrantExpiry } from "../src/features/auth/realGrantSession.uat01j3";
+import { loadScopedPracticeContextIfEnabled } from "../src/features/investor/practiceScopedContextRuntime";
+import { loadServerRealInvestorContext } from "../src/features/investor-dna/realDNARuntime";
+import { getRealPortfolio } from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+import { REAL_DNA_CHOICES } from "../src/features/investor-dna/api/realDNAClient";
+import { loadCanonicalNseQuotes, overlayCanonicalNseQuotes } from "../src/services/markets/canonicalNseQuoteService";
+import { calculatePortfolioSummary } from "../src/shared/portfolio/engine";
+import { applySecurityMaster } from "../src/utils/nseSecurityMaster";
 import { ContainedPanel } from "../src/components/mobile/MobileUI";
 import {
-  mergeProfileSources
-} from "../src/features/profile/investorProfileContract";
+  createMyProfileReader, sameProfileSession, profileSessionAuthorized, profileAuthorizationError
+} from "../src/features/profile/myProfileAuthority";
+
+function selectedSession(user, token) {
+  const productMode = token ? readProductMode(token) : null;
+  const grant = productMode === "REAL" ? readRealGrant(token) : null;
+  return { ownerId: user?.id, role: user?.role, token, productMode, grant,
+    expiry: grant ? getRealGrantExpiry(token) : null };
+}
+
+const readProfile = createMyProfileReader({
+  readSession: async () => {
+    const token = await getStoredAccessToken();
+    const user = await getStoredUser();
+    if (!token || await getStoredAccessToken() !== token) return null;
+    return selectedSession(user, token);
+  },
+  loadPractice: loadScopedPracticeContextIfEnabled,
+  loadRealDNA: loadServerRealInvestorContext,
+  loadRealBrokers: () => getUserBrokers({ requireCloud: true }),
+  loadRealPortfolio: () => getRealPortfolio({ broker: "ALL" }),
+  loadQuotes: loadCanonicalNseQuotes,
+  overlayQuotes: overlayCanonicalNseQuotes,
+  calculateSummary: calculatePortfolioSummary,
+  normalizePracticeHolding: applySecurityMaster
+});
 
 export default function MyProfile() {
   const { user, accessToken, logout } = useAuth();
 
-  const [profile, setProfile] = useState(null);
-  const [broker, setBroker] = useState(null);
-  const [cash, setCash] = useState(0);
-  const [portfolioValue, setPortfolioValue] = useState(0);
+  const [scopedView, setScopedView] = useState(null);
+  const logoutPending = useRef(false);
   const [activeSection, setActiveSection] = useState("Account");
-  const [accountIdentity, setAccountIdentity] = useState(null);
-  const [accountStatus, setAccountStatus] = useState("loading");
-  const [subscription, setSubscription] = useState(null);
-  const [subscriptionStatus, setSubscriptionStatus] = useState("loading");
+  const [accountRecord, setAccountRecord] = useState(null);
+  const [subscriptionRecord, setSubscriptionRecord] = useState(null);
+  const matchesAccount = record => !!record && record.ownerId === user?.id && record.token === accessToken;
+  const accountIdentity = matchesAccount(accountRecord) ? accountRecord.value : null;
+  const accountStatus = matchesAccount(accountRecord) ? accountRecord.status : "loading";
+  const subscription = matchesAccount(subscriptionRecord) ? subscriptionRecord.value : null;
+  const subscriptionStatus = matchesAccount(subscriptionRecord) ? subscriptionRecord.status : "loading";
 
+  // Product/identity/grant changes and focus loss invalidate all old
+  // results. Never silently switch expired REAL data to Practice data.
   useFocusEffect(
     useCallback(() => {
-      load();
-    }, [])
+      let active = true;
+      let generation = 0;
+      let expected = null;
+      let expiryTimer = null;
+      const identity = { id: user?.id, role: user?.role };
+      const getSelection = () => selectedSession(identity, accessToken);
+      const cancelTimer = () => {
+        if (expiryTimer !== null) clearTimeout(expiryTimer);
+        expiryTimer = null;
+      };
+
+      function refresh() {
+        if (!active || logoutPending.current) return;
+        const n = ++generation;
+        cancelTimer();
+        expected = getSelection();
+        const session = expected;
+        const current = () => active && !logoutPending.current && generation === n &&
+          sameProfileSession(session, getSelection());
+        if (!profileSessionAuthorized(session)) {
+          setScopedView({ session, status: session.productMode === "REAL" ? "reauth" : "unavailable" });
+          return;
+        }
+        setScopedView({ session, status: "loading" });
+        if (session.productMode === "REAL") {
+          expiryTimer = setTimeout(refresh, Math.max(1, session.expiry - Date.now() + 1));
+        }
+        readProfile(session, current).then(result => {
+          if (current() && profileSessionAuthorized(session)) {
+            setScopedView({ session, status: "ready", result });
+          }
+        }).catch(error => {
+          if (current()) {
+            setScopedView({ session,
+              status: session.productMode === "REAL" && profileAuthorizationError(error)
+                ? "reauth" : "unavailable" });
+          }
+        });
+      }
+      refresh();
+      const unsubscribe = subscribePracticeSelection(refresh);
+      // The shared mode/grant stores are synchronous, not React stores.
+      // Observe changes even if navigation remains on this route.
+      const watch = setInterval(() => {
+        if (active && !sameProfileSession(expected, getSelection())) refresh();
+      }, 250);
+      const appState = AppState.addEventListener("change", state => {
+        if (state === "active") refresh();
+      });
+      return () => {
+        active = false;
+        ++generation;
+        cancelTimer();
+        clearInterval(watch);
+        unsubscribe();
+        appState.remove();
+        setScopedView(null);
+      };
+    }, [user?.id, user?.role, accessToken])
   );
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      setAccountIdentity(null);
-      setAccountStatus("loading");
+      const scope = { ownerId: user?.id, token: accessToken };
+      setAccountRecord({ ...scope, status: "loading", value: null });
 
       async function refreshAccount() {
         try {
@@ -58,13 +148,11 @@ export default function MyProfile() {
             throw new Error("ACCOUNT_IDENTITY_MISMATCH");
           }
           if (active) {
-            setAccountIdentity(identity);
-            setAccountStatus("ready");
+            setAccountRecord({ ...scope, status: "ready", value: identity });
           }
         } catch {
           if (active) {
-            setAccountIdentity(null);
-            setAccountStatus("unavailable");
+            setAccountRecord({ ...scope, status: "unavailable", value: null });
           }
         }
       }
@@ -78,8 +166,8 @@ export default function MyProfile() {
     useCallback(() => {
       let active = true;
 
-      setSubscription(null);
-      setSubscriptionStatus("loading");
+      const scope = { ownerId: user?.id, token: accessToken };
+      setSubscriptionRecord({ ...scope, status: "loading", value: null });
 
       async function refreshSubscription() {
         try {
@@ -91,13 +179,11 @@ export default function MyProfile() {
             await getMyRealSubscription(accessToken);
 
           if (active) {
-            setSubscription(result);
-            setSubscriptionStatus("ready");
+            setSubscriptionRecord({ ...scope, status: "ready", value: result });
           }
         } catch {
           if (active) {
-            setSubscription(null);
-            setSubscriptionStatus("unavailable");
+            setSubscriptionRecord({ ...scope, status: "unavailable", value: null });
           }
         }
       }
@@ -110,62 +196,34 @@ export default function MyProfile() {
     }, [accessToken, user?.id])
   );
 
-  async function load() {
-    try {
-      const [investor, localProfileRaw, portfolio, cashResult, brokerResult] =
-        await Promise.all([
-          getInvestorProfile().catch(() => ({ profile: null })),
-          userGetItem("investorProfile").catch(() => null),
-          loadUnifiedPortfolio().catch(() => ({ holdings: [] })),
-          getUserCash().catch(() => ({ summary: { totalCash: 0 } })),
-          getUserBrokers().catch(() => ({ brokers: [] }))
-        ]);
-
-      const localProfile = localProfileRaw
-        ? JSON.parse(localProfileRaw)
-        : {};
-      const cloudProfile =
-        investor?.profile ||
-        investor?.investorProfile ||
-        investor ||
-        {};
-      const investorProfile = mergeProfileSources(
-        cloudProfile,
-        localProfile
-      );
-
-      const holdings = portfolio?.holdings || [];
-      const brokerList = Array.isArray(brokerResult)
-        ? brokerResult
-        : brokerResult?.brokers || [];
-
-      setProfile(investorProfile);
-      setBroker(brokerList.length ? brokerList[0] : null);
-      setCash(Number(cashResult?.summary?.totalCash || 0));
-
-      setPortfolioValue(
-        holdings.reduce(
-          (sum, h) => sum + Number(h.marketValue || h.value || 0),
-          0
-        )
-      );
-    } catch (error) {
-      console.log("My profile load error:", error.message);
-    }
-  }
-
   async function handleLogout() {
+    logoutPending.current = true;
+    setScopedView(null);
     await logout();
     router.replace("/login");
   }
 
-  const constraints = profile?.constraints || {};
-const displayName =
-  constraints.name ||
-  profile?.name ||
-  user?.username ||
-  user?.email?.split("@")[0] ||
-  "Unknown";
+  const selection = selectedSession(user, accessToken);
+  const mode = selection.productMode;
+  const same = sameProfileSession(scopedView?.session, selection);
+  const viewStatus = !mode || logoutPending.current ? "unavailable"
+    : mode === "REAL" && !profileSessionAuthorized(selection) ? "reauth"
+      : same ? scopedView.status : "loading";
+  const result = viewStatus === "ready" && profileSessionAuthorized(selection)
+    ? scopedView.result : null;
+  const investor = result?.investor;
+  const broker = result?.broker;
+  const portfolio = result?.portfolio;
+  const dna = investor?.status === "ready" ? investor.value : null;
+  const totals = portfolio?.status === "ready" ? portfolio.value : null;
+  const links = broker?.status === "ready" ? broker.value : [];
+  const name = [accountIdentity?.firstName, accountIdentity?.lastName]
+    .filter(Boolean).join(" ") || accountIdentity?.username || user?.username || "N/A";
+  const real = mode === "REAL";
+  const realUsable = real && viewStatus === "ready" && profileSessionAuthorized(selection);
+  const sectionMessage = item => viewStatus === "reauth" ? "Log in to REAL again to view this information."
+    : viewStatus === "loading" ? "Loading…"
+      : item?.status === "missing" ? "Not configured" : "Unavailable";
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -184,7 +242,24 @@ const displayName =
         Account, investor profile, broker status, and portfolio summary.
       </Text>
 
-      <ActiveUserBanner />
+      <View style={styles.scopeBanner}>
+        <View>
+          <Text style={styles.infoLabel}>Active Account</Text>
+          <Text style={styles.infoValue}>{user?.username || "N/A"}</Text>
+        </View>
+        <View style={styles.scopeRight}>
+          <Text style={styles.scopeText}>{mode || "Not signed in"}</Text>
+          <Text style={styles.infoLabel}>{dna ? labelValue("riskProfile", dna.riskProfile) : sectionMessage(investor)}</Text>
+          <Text style={styles.infoLabel}>{links.length
+            ? links.length === 1 ? links[0].broker : `${links.length} connected brokers`
+            : broker?.status === "missing" ? "No broker connected" : sectionMessage(broker)}</Text>
+        </View>
+      </View>
+      {viewStatus === "reauth" ? (
+        <Pressable style={styles.secondary} onPress={() => router.push("/real-password-reauth")}>
+          <Text style={styles.secondaryText}>Log in to REAL again</Text>
+        </Pressable>
+      ) : null}
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
         {["Account", "Investor", "Broker", "Portfolio"].map((item) => (
@@ -256,70 +331,61 @@ const displayName =
         />
       </ContainedPanel> : null}
 
-      {activeSection === "Investor" ? <ContainedPanel title="Investor Profile" testID="profile-investor-panel">
-        <View style={styles.cardHeader}>
-          <Pressable
-            style={styles.editChip}
-            onPress={() => router.push("/investor-profile-edit")}
-          >
-            <Text style={styles.editChipText}>Edit</Text>
-          </Pressable>
-        </View>
-
-        <Info label="Name" value={profile?.name || constraints.name || displayName || "User"} />
-        <Info label="Goal" value={profile?.goal || "Not set"} />
-        <Info label="Risk" value={profile?.risk || "Not set"} />
-        <Info label="Experience" value={profile?.experience || "Not set"} />
-        <Info label="Time Horizon" value={profile?.timeHorizon || profile?.time_horizon || "Not set"} />
-        <Info label="Contribution" value={profile?.contribution || "Not set"} />
-        <Info label="Market Drop Response" value={profile?.marketDrop || constraints.marketDrop || "Not set"} />
-        <Info
-          label={
-            profile?.contribution === "Monthly"
-              ? "Monthly Contribution Amount"
-              : profile?.contribution === "Quarterly"
-                ? "Quarterly Contribution Amount"
-                : "Contribution Amount"
-          }
-          value={`KES ${money(profile?.amount ?? constraints.amount ?? 0)}`}
-        />
+      {activeSection === "Investor" ? <ContainedPanel title={`${mode || ""} Investor Profile`} testID="profile-investor-panel">
+        <Info label="Name" value={name} />
+        {dna ? <>
+          <Info label="Investor Type" value={dna.investorType} />
+          <Info label="Goal" value={labelValue("goal", dna.goal)} />
+          <Info label="Risk" value={labelValue("riskProfile", dna.riskProfile)} />
+          <Info label="Experience" value={labelValue("experience", dna.experience)} />
+          <Info label="Time Horizon" value={labelValue("timeHorizon", dna.timeHorizon)} />
+          <Info label="Contribution" value={labelValue("contribution", dna.contribution)} />
+          <Info label="Market Drop Response" value={labelValue("marketDrop", dna.marketDrop)} />
+          <Info label="Planned Contribution Amount" value={`KES ${money(dna.amount)}`} />
+          {real ? <Info label="Starting Capital (planning only)" value={dna.startingCapital === null
+            ? "Not recorded" : `KES ${money(dna.startingCapital)}`} /> : null}
+          <Text style={styles.subtitle}>Confirmed Investor DNA. Account contact information can be corrected under Account → Edit.</Text>
+        </> : <Text style={styles.subtitle}>{sectionMessage(investor)}</Text>}
       </ContainedPanel> : null}
 
-      {activeSection === "Broker" ? <ContainedPanel title="Broker" testID="profile-broker-panel">
-        <Info
-          label="Status"
-          value={broker ? "Connected / Profile Added" : "No broker connected"}
-        />
-        <Info label="Broker" value={broker?.broker || broker?.brokerName || broker?.name || "N/A"} />
-        <Info label="Client Number" value={broker?.clientNumber || "N/A"} />
-        <Info label="CDS Number" value={broker?.cdsNumber || "N/A"} />
-
-        <Pressable
-          style={styles.secondary}
-          onPress={() => router.push("/broker-accounts")}
-        >
-          <Text style={styles.secondaryText}>Update Broker Profile</Text>
-        </Pressable>
+      {activeSection === "Broker" ? <ContainedPanel title={`${mode || ""} Broker`} testID="profile-broker-panel">
+        {links.length ? links.map(link => (
+          <View key={link.id}>
+            <Info label="Broker" value={link.broker} />
+            <Info label="Status" value={link.status || "Not recorded"} />
+            {real ? <>
+              <Info label="Client Number" value={link.clientNumber || "Not recorded"} />
+              <Info label="CDS Number" value={link.cdsNumber || "Not recorded"} />
+            </> : null}
+          </View>
+        )) : <Text style={styles.subtitle}>{broker?.status === "missing" ? "No broker connected" : sectionMessage(broker)}</Text>}
+        {realUsable ? <Pressable style={styles.secondary} onPress={() => router.push("/broker-accounts")}>
+          <Text style={styles.secondaryText}>Manage Broker Accounts</Text>
+        </Pressable> : null}
       </ContainedPanel> : null}
 
-      {activeSection === "Portfolio" ? <ContainedPanel title="Portfolio Summary" testID="profile-portfolio-panel">
-        <Info label="Available Cash" value={`KES ${money(cash)}`} />
-        <Info label="Portfolio Value" value={`KES ${money(portfolioValue)}`} />
-
-        <Pressable
-          style={styles.secondary}
-          onPress={() => router.push("/portfolio-hub")}
-        >
+      {activeSection === "Portfolio" ? <ContainedPanel title={`${mode || ""} Portfolio Summary`} testID="profile-portfolio-panel">
+        {totals ? <>
+          <Info label="Scope" value={real ? "All REAL broker accounts" : "GDB virtual portfolio"} />
+          {!real && totals.openingCapital !== null ? <Info label="Initial Virtual Capital" value={`KES ${money(totals.openingCapital)}`} /> : null}
+          <Info label="Available Cash" value={`KES ${money(totals.cash)}`} />
+          <Info label="Portfolio Value (holdings)" value={`KES ${money(totals.holdingsValue)}`} />
+          <Info label="Net Worth" value={`KES ${money(totals.netWorth)}`} />
+          <Info label="Holdings" value={String(totals.holdingsCount)} />
+          <Info label="Valuation Source" value={totals.valuationSource} />
+          {totals.marketDate ? <Info label="Market Date" value={totals.marketDate} /> : null}
+        </> : <Text style={styles.subtitle}>{portfolio?.status === "missing" ? "No verified portfolio uploaded" : sectionMessage(portfolio)}</Text>}
+        {realUsable ? <Pressable style={styles.secondary} onPress={() => router.push("/portfolio-hub")}>
           <Text style={styles.secondaryText}>Open Portfolio Hub</Text>
-        </Pressable>
+        </Pressable> : null}
       </ContainedPanel> : null}
 
-      <Pressable
+      {realUsable ? <Pressable
         style={styles.secondary}
         onPress={() => router.push("/portfolio-sync-center")}
       >
         <Text style={styles.secondaryText}>Open Sync Center</Text>
-      </Pressable>
+      </Pressable> : null}
 
       <Pressable style={styles.logout} onPress={handleLogout}>
         <Text style={styles.logoutText}>Logout</Text>
@@ -346,8 +412,13 @@ function Info({ label, value }) {
   );
 }
 
+function labelValue(field, value) {
+  return REAL_DNA_CHOICES[field]?.find(([key]) => key === value)?.[1] ||
+    String(value || "Not set").toLowerCase().replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+}
+
 function money(value) {
-  return Number(value || 0).toLocaleString(undefined, {
+  return Number(value).toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
@@ -388,6 +459,11 @@ const styles = StyleSheet.create({
     marginBottom: 12
   },
   cardTitle: { color: "#67e8f9", fontSize: 18, fontWeight: "900" },
+  scopeBanner: { marginTop: 16, padding: 14, backgroundColor: "#0b1a29", borderColor: "#164e63",
+    borderWidth: 1, borderRadius: 16, flexDirection: "row", alignItems: "center",
+    justifyContent: "space-between", flexWrap: "wrap", gap: 12 },
+  scopeRight: { alignItems: "flex-end", flexShrink: 1 },
+  scopeText: { color: "#67e8f9", fontWeight: "900" },
   tabs: { gap: 8, marginTop: 18, paddingRight: 8 },
   tab: { minHeight: 42, minWidth: 92, paddingHorizontal: 14, borderRadius: 14, backgroundColor: "#1e293b", alignItems: "center", justifyContent: "center" },
   tabActive: { backgroundColor: "#9333ea" },
