@@ -59,7 +59,8 @@ import {
 } from "./realSubscriptionOperationIdentity.p9h29f.candidate.js";
 
 import {
-  validateAdminExpiryUpdate
+  validateAdminExpiryUpdate,
+  validateAdminActivationExpiry
 } from "./realSubscriptionExpiryPolicy.p9h29f.candidate.js";
 
 export function createRealSubscriptionAdmin({
@@ -77,7 +78,8 @@ export function createRealSubscriptionAdmin({
     targetUserId,
     action,
     reason,
-    expiresAt
+    expiresAt,
+    planCode
   } = {}) {
     /*
      * Actor must be supplied by a trusted authenticated
@@ -123,7 +125,8 @@ export function createRealSubscriptionAdmin({
       targetUserId,
       action,
       reason,
-      expiresAt: ["ACTIVATE", "UPDATE_EXPIRY"].includes(action) ? expiresAt : null
+      expiresAt: ["ACTIVATE", "UPDATE_EXPIRY"].includes(action) ? expiresAt : null,
+      planCode
     });
 
     return adapter.transaction(async tx => {
@@ -175,31 +178,10 @@ export function createRealSubscriptionAdmin({
 
       const status = ACTIONS[action];
 
-      let activationExpiry = null;
-
-      if (action === "ACTIVATE" || action === "UPDATE_EXPIRY") {
-        if (
-          typeof expiresAt !== "string" ||
-          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expiresAt)
-        ) {
-          deny("REAL_ADMIN_EXPIRY_REQUIRED");
-        }
-
-        activationExpiry = new Date(expiresAt);
-
-        if (
-          !Number.isFinite(activationExpiry.getTime()) ||
-          activationExpiry.toISOString() !== expiresAt ||
-          activationExpiry.getTime() <= now.getTime()
-        ) {
-          deny("REAL_ADMIN_EXPIRY_REQUIRED");
-        }
-        // Match the existing database adapter limit for first activation.
-        if (action === "ACTIVATE" &&
-            activationExpiry.getTime() - now.getTime() > 30 * 24 * 60 * 60 * 1000) {
-          deny("REAL_ADMIN_EXPIRY_WINDOW_EXCEEDED");
-        }
-      }
+      // Keep legacy trial validation and let the server determine commercial expiry.
+      const activation = action === "ACTIVATE"
+        ? validateAdminActivationExpiry({ planCode, expiresAt, now: now.toISOString() })
+        : null;
 
       if (
         existing?.status === "CANCELLED" &&
@@ -240,6 +222,7 @@ export function createRealSubscriptionAdmin({
               actor,
               entitlement: existing,
               expiresAt,
+              planCode,
               now: now.toISOString()
             })
           : null;
@@ -258,6 +241,7 @@ export function createRealSubscriptionAdmin({
         productScope: SCOPE,
         status,
         version,
+        planCode: (activation ?? expiryUpdate)?.planCode ?? existing?.planCode ?? null,
         startsAt:
           expiryUpdate
             ? expiryUpdate.startsAt
@@ -268,7 +252,7 @@ export function createRealSubscriptionAdmin({
           expiryUpdate
             ? expiryUpdate.expiresAt
             : status === "ACTIVE"
-              ? activationExpiry.toISOString()
+              ? activation.expiresAt
               : existing?.expiresAt ?? null,
         revokedAt:
           status === "CANCELLED"
@@ -302,6 +286,8 @@ export function createRealSubscriptionAdmin({
         previousExpiresAt: existing?.expiresAt ?? null,
         nextExpiresAt: entitlement.expiresAt,
         nextStatus: status,
+        previousPlanCode: existing?.planCode ?? null,
+        nextPlanCode: entitlement.planCode,
         previousVersion: existing?.version ?? null,
         nextVersion: version,
         reason: reason.trim(),

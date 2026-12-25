@@ -1,4 +1,5 @@
 import express from "express";
+import { isSubscriptionPlan } from "./realSubscriptionExpiryPolicy.p9h29f.candidate.js";
 
 const SCOPE = "REAL_INVESTOR";
 
@@ -9,6 +10,7 @@ const STATUSES = new Set([
   "ACTIVE",
   "SUSPENDED",
   "REVOKED",
+  "CANCELLED",
   "EXPIRED"
 ]);
 
@@ -79,7 +81,7 @@ export function createRealSubscriptionAdminStatusRouter({
         }
 
         const result = await pool.query(
-          `SELECT status, expires_at
+          `SELECT status, expires_at, authorization_source, plan_code
              FROM public.real_subscription_entitlements
             WHERE user_id = $1
               AND product_scope = $2
@@ -95,7 +97,9 @@ export function createRealSubscriptionAdminStatusRouter({
             targetUserId,
             scope: SCOPE,
             status: "NONE",
-            expiresAt: null
+            expiresAt: null,
+            planCode: null,
+            authorizationSource: null
           });
         }
 
@@ -105,6 +109,11 @@ export function createRealSubscriptionAdminStatusRouter({
         if (!STATUSES.has(rawStatus)) {
           throw new Error("ENTITLEMENT_STATUS_INVALID");
         }
+
+        if (
+          (record.plan_code != null && !isSubscriptionPlan(record.plan_code)) ||
+          !["ADMIN_UAT", "VERIFIED_PAYMENT"].includes(record.authorization_source)
+        ) throw new Error("ENTITLEMENT_PLAN_OR_SOURCE_INVALID");
 
         const expiry = new Date(record.expires_at);
 
@@ -122,14 +131,16 @@ export function createRealSubscriptionAdminStatusRouter({
           rawStatus === "ACTIVE" &&
           expiry.getTime() <= now
             ? "EXPIRED"
-            : rawStatus;
+            : rawStatus === "CANCELLED" ? "REVOKED" : rawStatus;
 
         return res.status(200).json({
           ok: true,
           targetUserId,
           scope: SCOPE,
           status,
-          expiresAt: expiry.toISOString()
+          expiresAt: expiry.toISOString(),
+          planCode: record.plan_code ?? null,
+          authorizationSource: record.authorization_source
         });
       } catch {
         return res.status(503).json({

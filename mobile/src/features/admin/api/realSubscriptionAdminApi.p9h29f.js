@@ -12,6 +12,17 @@ const ACTIONS = new Set([
   "update-expiry"
 ]);
 
+export const REAL_SUBSCRIPTION_PLAN_LABELS = Object.freeze({
+  TRIAL: "Trial (up to 30 days)",
+  MONTHLY: "Monthly (1 month)",
+  QUARTERLY: "Quarterly (3 months)",
+  SEMIANNUAL: "Semiannual (6 months)",
+  ANNUAL: "Annual (1 year)",
+  THREE_YEAR: "3 years"
+});
+
+const isPlan = code => typeof code === "string" && Object.hasOwn(REAL_SUBSCRIPTION_PLAN_LABELS, code);
+
 const STATUSES = new Set([
   "NONE",
   "ACTIVE",
@@ -82,6 +93,13 @@ export async function loadAdminRealSubscription({
   );
 
   if (
+    (data.planCode != null && !isPlan(data.planCode)) ||
+    (Object.hasOwn(data, "planCode") !== Object.hasOwn(data, "authorizationSource")) ||
+    (Object.hasOwn(data, "authorizationSource") &&
+      (data.status === "NONE"
+        ? data.planCode !== null || data.authorizationSource !== null
+        : !["ADMIN_UAT", "VERIFIED_PAYMENT"].includes(data.authorizationSource))) ||
+    (data.authorizationSource != null && !["ADMIN_UAT", "VERIFIED_PAYMENT"].includes(data.authorizationSource)) ||
     data.targetUserId !== targetUserId ||
     data.scope !== "REAL_INVESTOR" ||
     !STATUSES.has(
@@ -108,7 +126,10 @@ export async function loadAdminRealSubscription({
     status: data.status === "CANCELLED"
       ? "REVOKED"
       : data.status,
-    expiresAt: data.expiresAt
+    expiresAt: data.expiresAt,
+    planCode: data.planCode ?? null,
+    authorizationSource: data.authorizationSource ?? null,
+    plansSupported: Object.hasOwn(data, "planCode") && Object.hasOwn(data, "authorizationSource")
   };
 }
 
@@ -117,7 +138,8 @@ export async function mutateAdminRealSubscription({
   targetUserId,
   action,
   reason,
-  expiresAt
+  expiresAt,
+  planCode
 }) {
   validateIdentity(accessToken, targetUserId);
 
@@ -140,8 +162,16 @@ export async function mutateAdminRealSubscription({
     action === "activate" ||
     action === "update-expiry";
 
+  if (planCode !== undefined && (!needsExpiry || !isPlan(planCode))) {
+    throw new Error("ADMIN_SUBSCRIPTION_PLAN_INVALID");
+  }
+  const commercial = needsExpiry && planCode !== undefined && planCode !== "TRIAL";
+  if (commercial && expiresAt !== undefined) {
+    throw new Error("ADMIN_SUBSCRIPTION_PLAN_EXPIRY_FORBIDDEN");
+  }
+
   if (
-    needsExpiry &&
+    needsExpiry && !commercial &&
     (
       typeof expiresAt !== "string" ||
       !Number.isFinite(Date.parse(expiresAt)) ||
@@ -154,7 +184,8 @@ export async function mutateAdminRealSubscription({
   const body = {
     targetUserId,
     reason: cleanReason,
-    ...(needsExpiry ? { expiresAt } : {})
+    ...(needsExpiry && !commercial ? { expiresAt } : {}),
+    ...(needsExpiry && planCode !== undefined ? { planCode } : {})
   };
 
   return request(

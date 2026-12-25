@@ -6,6 +6,7 @@
  */
 
 import express from "express";
+import { validatePlanRequest } from "./realSubscriptionExpiryPolicy.p9h29f.candidate.js";
 
 const ACTIONS = Object.freeze({
   activate: "activate",
@@ -28,7 +29,7 @@ function validBody(body, action) {
   ) return false;
 
   const allowed = ["activate", "updateExpiry"].includes(action)
-    ? ["targetUserId", "reason", "expiresAt"]
+    ? ["targetUserId", "reason", "expiresAt", "planCode"]
     : ["targetUserId", "reason"];
 
   if (Object.keys(body).some(key => !allowed.includes(key))) {
@@ -44,17 +45,11 @@ function validBody(body, action) {
   ) return false;
 
   if (["activate", "updateExpiry"].includes(action)) {
-    if (
-      typeof body.expiresAt !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(body.expiresAt)
-    ) return false;
-
-    const date = new Date(body.expiresAt);
-
-    if (
-      !Number.isFinite(date.getTime()) ||
-      date.toISOString() !== body.expiresAt
-    ) return false;
+    try {
+      validatePlanRequest({ planCode: body.planCode, expiresAt: body.expiresAt });
+    } catch {
+      return false;
+    }
   } else if (OWN(body, "expiresAt")) {
     return false;
   }
@@ -88,6 +83,8 @@ function errorStatus(code) {
     code === "REAL_ADMIN_EXPIRY_INVALID" ||
     code === "REAL_ADMIN_EXPIRY_NOT_FUTURE" ||
     code === "REAL_ADMIN_EXPIRY_WINDOW_EXCEEDED" ||
+    code === "REAL_ADMIN_PLAN_INVALID" ||
+    code === "REAL_ADMIN_PLAN_EXPIRY_FORBIDDEN" ||
     code === "CLIENT_OPERATION_ID_FORBIDDEN" ||
     code === "INVALID_ACTOR_ID" ||
     code === "INVALID_TARGET_ID" ||
@@ -105,6 +102,7 @@ function errorStatus(code) {
     code === "REAL_ADMIN_NOOP_TRANSITION" ||
     code === "REAL_ADMIN_EXPIRY_UNCHANGED" ||
     code === "REAL_ADMIN_EXPIRY_TARGET_INELIGIBLE" ||
+    code === "REAL_ADMIN_PLAN_TRANSITION_INVALID" ||
     code === "REAL_ADMIN_TRANSITION_UNSUPPORTED"
   ) return 409;
 
@@ -164,7 +162,7 @@ export function createRealSubscriptionAdminHttpRouter({
             targetUserId: req.body.targetUserId,
             reason: req.body.reason,
             ...(["activate", "updateExpiry"].includes(method)
-              ? { expiresAt: req.body.expiresAt }
+              ? { expiresAt: req.body.expiresAt, planCode: req.body.planCode }
               : {})
           });
 

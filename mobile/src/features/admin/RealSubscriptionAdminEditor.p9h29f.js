@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -11,8 +12,15 @@ import {
 
 import {
   loadAdminRealSubscription,
-  mutateAdminRealSubscription
+  mutateAdminRealSubscription,
+  REAL_SUBSCRIPTION_PLAN_LABELS
 } from "./api/realSubscriptionAdminApi.p9h29f";
+
+import {
+  adminExpiryToUtc,
+  formatAdminExpiry,
+  adminLocalTimeZone
+} from "./realSubscriptionExpiryInput";
 
 const ACTION_LABELS = {
   activate: "Activate",
@@ -79,7 +87,9 @@ export default function RealSubscriptionAdminEditor({
   const [record, setRecord] = useState(null);
   const [action, setAction] = useState("");
   const [reason, setReason] = useState("");
-  const [expiresAt, setExpiresAt] = useState("");
+  const [planCode, setPlanCode] = useState("");
+  const [expiryDate, setExpiryDate] = useState("");
+  const [expiryTime, setExpiryTime] = useState("");
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
 
@@ -107,6 +117,9 @@ export default function RealSubscriptionAdminEditor({
       setOpen(false);
       setRecord(null);
       setAction("");
+      setPlanCode("");
+      setExpiryDate("");
+      setExpiryTime("");
       return;
     }
 
@@ -143,16 +156,17 @@ export default function RealSubscriptionAdminEditor({
       return;
     }
 
-    if (needsExpiry) {
-      const date = new Date(expiresAt);
+    if (needsExpiry && !Object.hasOwn(REAL_SUBSCRIPTION_PLAN_LABELS, planCode)) {
+      setError("Choose a subscription term.");
+      return;
+    }
 
-      if (
-        !Number.isFinite(date.getTime()) ||
-        date.toISOString() !== expiresAt
-      ) {
-        setError(
-          "Use UTC format YYYY-MM-DDTHH:mm:ss.sssZ."
-        );
+    let expiresAt;
+    if (needsExpiry && planCode === "TRIAL") {
+      try {
+        expiresAt = adminExpiryToUtc(expiryDate, expiryTime);
+      } catch (failure) {
+        setError(failure.message || "Select a valid future expiration.");
         return;
       }
     }
@@ -161,32 +175,40 @@ export default function RealSubscriptionAdminEditor({
       "Investor: " + (entry.username || entry.id),
       "Current status: " + record.status,
       "Action: " + subscriptionActionLabel(action, record.status),
-      ...(needsExpiry
-        ? ["Requested expiry: " + expiresAt]
-        : []),
+      ...(needsExpiry ? [
+        "Term: " + REAL_SUBSCRIPTION_PLAN_LABELS[planCode],
+        ...(planCode === "TRIAL"
+          ? ["Requested expiry: " + formatAdminExpiry(expiresAt)]
+          : [record.status === "ACTIVE"
+              ? "The server calculates expiry from the existing period start; only a longer term is allowed."
+              : "The server calculates expiry from the start of the new period."]),
+        "Administrative UAT entitlement only — no payment collected."
+      ] : []),
       "Reason: " + cleanReason,
       "",
       "Confirm this administrative change?"
     ].join("\n");
-
-    if (!(await confirmChange(message))) return;
 
     setBusy(true);
     setError("");
     setFeedback("");
 
     try {
+      if (!(await confirmChange(message))) return;
       await mutateAdminRealSubscription({
         accessToken,
         targetUserId: entry.id,
         action,
         reason: cleanReason,
-        ...(needsExpiry ? { expiresAt } : {})
+        ...(needsExpiry && planCode === "TRIAL" ? { expiresAt } : {}),
+        ...(needsExpiry && record.plansSupported ? { planCode } : {})
       });
 
       setAction("");
+      setPlanCode("");
       setReason("");
-      setExpiresAt("");
+      setExpiryDate("");
+      setExpiryTime("");
       setRecord(null);
 
       try {
@@ -209,7 +231,9 @@ export default function RealSubscriptionAdminEditor({
   }
 
   const allowed =
-    record?.status === "NONE"
+    record?.authorizationSource === "VERIFIED_PAYMENT"
+      ? []
+      : record?.status === "NONE"
       ? ["activate"]
       : record?.status === "ACTIVE"
         ? ["suspend", "revoke", "update-expiry"]
@@ -220,6 +244,11 @@ export default function RealSubscriptionAdminEditor({
   const needsExpiry =
     action === "activate" ||
     action === "update-expiry";
+
+  const availablePlans = Object.entries(REAL_SUBSCRIPTION_PLAN_LABELS)
+    .filter(([code]) => code === "TRIAL"
+      ? !record?.planCode || record.planCode === "TRIAL"
+      : record?.plansSupported === true);
 
   return (
     <View style={styles.container}>
@@ -258,8 +287,23 @@ export default function RealSubscriptionAdminEditor({
           </Text>
 
           <Text style={styles.detail}>
-            Expiration: {record.expiresAt || "Not activated"}
+            Expiration: {formatAdminExpiry(record.expiresAt)}
           </Text>
+
+          {record.status !== "NONE" ? (
+            <>
+              <Text style={styles.detail}>
+                Term: {REAL_SUBSCRIPTION_PLAN_LABELS[record.planCode] || "Legacy — plan not recorded"}
+              </Text>
+              <Text style={styles.detail}>
+                Authorization: {record.authorizationSource === "VERIFIED_PAYMENT"
+                  ? "Verified payment"
+                  : record.authorizationSource === "ADMIN_UAT"
+                    ? "Administrative UAT (not paid)"
+                    : "Not available"}
+              </Text>
+            </>
+          ) : null}
 
           <View style={styles.actions}>
             {allowed.map(value => (
@@ -269,8 +313,10 @@ export default function RealSubscriptionAdminEditor({
                 disabled={busy}
                 onPress={() => {
                   setAction(value);
+                  setPlanCode(record.plansSupported ? "" : "TRIAL");
                   setReason("");
-                  setExpiresAt("");
+                  setExpiryDate("");
+                  setExpiryTime("");
                   setError("");
                 }}
                 style={styles.button}
@@ -292,23 +338,97 @@ export default function RealSubscriptionAdminEditor({
             <View>
               {needsExpiry ? (
                 <>
-                  <Text style={styles.label}>
-                    Expiration (UTC ISO 8601)
+                  <Text style={styles.label}>Subscription term</Text>
+                  <View style={styles.actions}>
+                    {availablePlans.map(([code, label]) => (
+                      <Pressable
+                        key={code}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: planCode === code }}
+                        testID={`admin-subscription-plan-${code}`}
+                        disabled={busy}
+                        onPress={() => {
+                          setPlanCode(code);
+                          setExpiryDate("");
+                          setExpiryTime("");
+                          setError("");
+                        }}
+                        style={[styles.button, planCode === code && styles.selectedPlan]}
+                      >
+                        <Text style={styles.buttonText}>{label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Text style={styles.detail}>Administrative UAT only. No payment is collected.</Text>
+                  {planCode && planCode !== "TRIAL" ? (
+                    <Text style={styles.detail}>
+                      {record.status === "ACTIVE"
+                        ? "A longer term is calculated from the original period start."
+                        : "The selected calendar term starts when the server activates the subscription."}
+                    </Text>
+                  ) : null}
+                </>
+              ) : null}
+              {needsExpiry && planCode === "TRIAL" ? (
+                <>
+                  <Text style={styles.label}>Expiration date</Text>
+                  {Platform.OS === "web" ? (
+                    <input
+                      type="date"
+                      aria-label="Expiration date"
+                      data-testid="admin-subscription-expiry-date"
+                      value={expiryDate}
+                      onChange={event => setExpiryDate(event.target.value)}
+                      disabled={busy}
+                      style={webExpiryInputStyle}
+                    />
+                  ) : (
+                    <TextInput
+                      accessibilityLabel="Expiration date"
+                      testID="admin-subscription-expiry-date"
+                      value={expiryDate}
+                      onChangeText={setExpiryDate}
+                      editable={!busy}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor="#64748b"
+                      style={styles.input}
+                    />
+                  )}
+                  <Text style={styles.label}>Expiration time</Text>
+                  {Platform.OS === "web" ? (
+                    <input
+                      type="time"
+                      step="60"
+                      aria-label="Expiration time"
+                      data-testid="admin-subscription-expiry-time"
+                      value={expiryTime}
+                      onChange={event => setExpiryTime(event.target.value)}
+                      disabled={busy}
+                      style={webExpiryInputStyle}
+                    />
+                  ) : (
+                    <TextInput
+                      accessibilityLabel="Expiration time"
+                      testID="admin-subscription-expiry-time"
+                      value={expiryTime}
+                      onChangeText={setExpiryTime}
+                      editable={!busy}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder="18:00 or 6:00 PM"
+                      placeholderTextColor="#64748b"
+                      style={styles.input}
+                    />
+                  )}
+                  <Text style={styles.detail}>
+                    Device local time ({adminLocalTimeZone()}). GateCEP converts it to UTC.
                   </Text>
-                  <TextInput
-                    testID="admin-subscription-expiry"
-                    value={expiresAt}
-                    onChangeText={setExpiresAt}
-                    editable={!busy}
-                    autoCapitalize="none"
-                    placeholder="2026-12-15T12:00:00.000Z"
-                    placeholderTextColor="#64748b"
-                    style={styles.input}
-                  />
                   <Text style={styles.detail}>
                     {record.status === "EXPIRED"
                       ? "Renewal begins a new subscription period of up to 30 days."
-                      : "Backend enforces the original 30-day subscription limit."}
+                      : "Trial expiration cannot exceed 30 days from the period start."}
                   </Text>
                 </>
               ) : null}
@@ -345,6 +465,23 @@ export default function RealSubscriptionAdminEditor({
     </View>
   );
 }
+
+// HTML inputs retain the browser's native calendar and time chooser.
+// Native mobile uses the standard React Native inputs above.
+const webExpiryInputStyle = {
+  colorScheme: "dark",
+  backgroundColor: "#111827",
+  border: "1px solid #475569",
+  borderRadius: 10,
+  color: "#ffffff",
+  padding: "10px 11px",
+  minHeight: 44,
+  width: "100%",
+  minWidth: 0,
+  boxSizing: "border-box",
+  fontFamily: "inherit",
+  fontSize: 14
+};
 
 const styles = StyleSheet.create({
   container: {
@@ -383,6 +520,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignSelf: "flex-start"
   },
+  selectedPlan: { borderColor: "#22d3ee", backgroundColor: "#164e63" },
   primary: {
     minHeight: 44,
     backgroundColor: "#0891b2",

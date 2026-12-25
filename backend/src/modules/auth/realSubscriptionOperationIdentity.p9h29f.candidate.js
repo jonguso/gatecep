@@ -11,6 +11,8 @@ import {
   randomUUID
 } from "node:crypto";
 
+import { isSubscriptionPlan, isCommercialPlan } from "./realSubscriptionExpiryPolicy.p9h29f.candidate.js";
+
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -80,28 +82,36 @@ function canonicalRequest(input) {
   const reason = input.reason.trim();
 
   let expiresAt = null;
+  const planCode = input.planCode;
+  if (planCode !== undefined && !isSubscriptionPlan(planCode)) {
+    deny("REAL_ADMIN_PLAN_INVALID");
+  }
 
   if (action === "ACTIVATE" || action === "UPDATE_EXPIRY") {
-    if (
-      typeof input.expiresAt !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.expiresAt)
-    ) {
-      deny("EXPIRY_INVALID");
+    if (isCommercialPlan(planCode)) {
+      if (input.expiresAt !== undefined) deny("REAL_ADMIN_PLAN_EXPIRY_FORBIDDEN");
+    } else {
+      if (
+        typeof input.expiresAt !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.expiresAt)
+      ) {
+        deny("EXPIRY_INVALID");
+      }
+
+      const parsed = new Date(input.expiresAt);
+
+      if (
+        !Number.isFinite(parsed.getTime()) ||
+        parsed.toISOString() !== input.expiresAt
+      ) {
+        deny("EXPIRY_INVALID");
+      }
+
+      expiresAt = input.expiresAt;
     }
-
-    const parsed = new Date(input.expiresAt);
-
-    if (
-      !Number.isFinite(parsed.getTime()) ||
-      parsed.toISOString() !== input.expiresAt
-    ) {
-      deny("EXPIRY_INVALID");
-    }
-
-    expiresAt = input.expiresAt;
   } else if (
-    input.expiresAt !== undefined &&
-    input.expiresAt !== null
+    planCode !== undefined ||
+    (input.expiresAt !== undefined && input.expiresAt !== null)
   ) {
     deny("EXPIRY_NOT_APPLICABLE");
   }
@@ -112,7 +122,8 @@ function canonicalRequest(input) {
     productScope: "REAL_INVESTOR",
     action,
     reason,
-    expiresAt
+    expiresAt,
+    ...(planCode !== undefined ? { planCode } : {})
   });
 }
 
@@ -149,7 +160,8 @@ export function createOperationIdentity(
       canonical.productScope,
       canonical.action,
       canonical.reason,
-      canonical.expiresAt
+      canonical.expiresAt,
+      ...(canonical.planCode === undefined ? [] : ["PLAN_V1", canonical.planCode])
     ]))
     .digest("hex");
 

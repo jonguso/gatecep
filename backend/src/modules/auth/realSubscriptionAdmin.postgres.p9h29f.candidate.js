@@ -12,6 +12,13 @@
  * Other transitions fail closed.
  */
 
+import {
+  isSubscriptionPlan,
+  isCommercialPlan,
+  commercialPlanExpiry,
+  MAX_TEMPORARY_SUBSCRIPTION_MS
+} from "./realSubscriptionExpiryPolicy.p9h29f.candidate.js";
+
 const SCOPE = "REAL_INVESTOR";
 const SOURCE = "ADMIN_UAT";
 
@@ -82,6 +89,7 @@ function normalizeEntitlement(row) {
     productScope: row.product_scope,
     status: row.status,
     authorizationSource: row.authorization_source,
+    planCode: row.plan_code ?? null,
     version: safeVersion(row.version),
     startsAt: toMs(row.starts_at),
     expiresAt: toMs(row.expires_at),
@@ -98,6 +106,7 @@ function normalizeEntitlement(row) {
     !["ADMIN_UAT", "VERIFIED_PAYMENT"].includes(
       record.authorizationSource
     ) ||
+    (record.planCode !== null && !isSubscriptionPlan(record.planCode)) ||
     record.expiresAt <= record.startsAt
   ) {
     deny("ENTITLEMENT_INVALID");
@@ -240,7 +249,7 @@ export function createRealSubscriptionPostgresCandidate({
         const result = await client.query(
           `SELECT user_id, product_scope, status,
                   authorization_source, version,
-                  starts_at, expires_at, revoked_at
+                  starts_at, expires_at, revoked_at, plan_code
              FROM public.real_subscription_entitlements
             WHERE user_id = $1
               AND product_scope = $2
@@ -320,21 +329,52 @@ export function createRealSubscriptionPostgresCandidate({
           deny("ENTITLEMENT_TIME_INVALID");
         }
 
-          // Maximum temporary ADMIN_UAT subscription: 30 days.
-          const MAX_TEMPORARY_MS =
-            30 * 24 * 60 * 60 * 1000;
+        const planCode = record.planCode ?? null;
+        if (planCode !== null && !isSubscriptionPlan(planCode)) {
+          deny("REAL_ADMIN_PLAN_INVALID");
+        }
 
+        if (nextStatus === "ACTIVE") {
           if (
-            nextStatus === "ACTIVE" &&
-            (
-              startsAt > now ||
-              (!expiryEdit && now - startsAt > 5000) ||
-              (renewal && startsAt !== now) ||
-              expiresAt - startsAt > MAX_TEMPORARY_MS
-            )
+            startsAt > now ||
+            (!expiryEdit && now - startsAt > 5000) ||
+            (renewal && startsAt !== now)
+          ) deny("TEMPORARY_SUBSCRIPTION_WINDOW_INVALID");
+
+          // Enforce the same term independently at the persistence boundary.
+          const request = options?.operationIdentity?.request;
+          if (!request ||
+              request.actorUserId !== state.authorizedAdminId ||
+              request.targetUserId !== state.target.id ||
+              request.productScope !== SCOPE ||
+              request.action !== (expiryEdit ? "UPDATE_EXPIRY" : "ACTIVATE")) {
+            deny("REAL_ADMIN_PLAN_REQUEST_INVALID");
+          }
+          const requestedPlan = request.planCode === undefined ? "TRIAL" : request.planCode;
+          if (planCode !== requestedPlan) deny("REAL_ADMIN_PLAN_INVALID");
+          if (isCommercialPlan(planCode)) {
+            if (request.expiresAt !== null) deny("REAL_ADMIN_PLAN_EXPIRY_FORBIDDEN");
+            if (expiresAt !== Date.parse(commercialPlanExpiry(new Date(startsAt).toISOString(), planCode))) {
+              deny("REAL_ADMIN_PLAN_WINDOW_INVALID");
+            }
+            if (!expiryEdit && startsAt !== now) deny("REAL_ADMIN_PLAN_WINDOW_INVALID");
+            if (expiryEdit && !renewal && expiresAt < before.expiresAt) {
+              deny("REAL_ADMIN_PLAN_TRANSITION_INVALID");
+            }
+          } else if (
+            request.expiresAt !== new Date(expiresAt).toISOString() ||
+            expiresAt - startsAt > MAX_TEMPORARY_SUBSCRIPTION_MS ||
+            isCommercialPlan(before?.planCode)
           ) {
             deny("TEMPORARY_SUBSCRIPTION_WINDOW_INVALID");
           }
+          if (expiryEdit && before.planCode === null &&
+              before.expiresAt - before.startsAt > MAX_TEMPORARY_SUBSCRIPTION_MS) {
+            deny("EXPIRY_EDIT_INVALID");
+          }
+        } else if (planCode !== before?.planCode) {
+          deny("REAL_ADMIN_PLAN_TRANSITION_INVALID");
+        }
 
         if (
           before &&
@@ -376,6 +416,7 @@ export function createRealSubscriptionPostgresCandidate({
           productScope: SCOPE,
           status: nextStatus,
           authorizationSource: SOURCE,
+          planCode,
           version: nextVersion,
           startsAt,
           expiresAt,
@@ -387,8 +428,8 @@ export function createRealSubscriptionPostgresCandidate({
             `INSERT INTO public.real_subscription_entitlements
               (user_id, product_scope, status,
                authorization_source, version,
-               starts_at, expires_at, revoked_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               starts_at, expires_at, revoked_at, plan_code)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
              RETURNING user_id`,
             [
               after.userId,
@@ -398,7 +439,8 @@ export function createRealSubscriptionPostgresCandidate({
               after.version,
               toDate(startsAt),
               toDate(expiresAt),
-              revokedAt == null ? null : toDate(revokedAt)
+              revokedAt == null ? null : toDate(revokedAt),
+              planCode
             ]
           );
 
@@ -417,7 +459,8 @@ export function createRealSubscriptionPostgresCandidate({
                     revoked_at = $5,
                     updated_at = $6,
                     expires_at = $8,
-                    starts_at = $9
+                    starts_at = $9,
+                    plan_code = $10
               WHERE user_id = $1
                 AND product_scope = $2
                 AND version = $7
@@ -431,7 +474,8 @@ export function createRealSubscriptionPostgresCandidate({
               toDate(now),
               before.version,
               toDate(expiresAt),
-              toDate(startsAt)
+              toDate(startsAt),
+              planCode
             ]
           );
 
@@ -495,6 +539,8 @@ export function createRealSubscriptionPostgresCandidate({
           event.previousVersion !==
             (state.before?.version ?? null) ||
           event.nextVersion !== state.after.version ||
+          event.previousPlanCode !== (state.before?.planCode ?? null) ||
+          event.nextPlanCode !== state.after.planCode ||
           (event.action === "UPDATE_EXPIRY" &&
             (
               event.previousExpiresAt !==
