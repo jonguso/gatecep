@@ -181,7 +181,8 @@ export function buildRecoveryAllocationCandidates({
   opportunities = [],
   targetSectorWeights = {},
   recoveryAmount = 0,
-  sectorLimitPercent = 40
+  sectorLimitPercent = 40,
+  splitBudget = false
 } = {}) {
   const amount = positive(recoveryAmount);
   const targets = targetMap(targetSectorWeights);
@@ -211,12 +212,22 @@ export function buildRecoveryAllocationCandidates({
       sectorLimitPercent
     });
 
+    // A diversified basket uses a slice of the funding, not the whole amount
+    // in each security. Keep the standalone sector cap for each slice so even
+    // execution of only one reviewed alternative cannot breach the guard.
+    const standaloneCap = calculateSectorAccommodation({
+      holdings, proposedSector: candidate.sector, proposedAmount: 0,
+      sectorLimitPercent: sectorLimitPercent - 0.01
+    }).maxAdditionalBeforeSectorGuard;
+    const quotePrice = candidate.price ?? holdingPriceForSymbol(holdings,candidate.symbol);
+    const affordableSlice = positive(quotePrice)>0 && Math.min(amount,standaloneCap)>=positive(quotePrice);
+
     const alreadyAtOrAboveGuard =
       currentWeight >= positive(sectorLimitPercent);
 
     const blockedByConcentration =
       alreadyAtOrAboveGuard ||
-      wholeBudgetImpact.exceedsSectorGuard === true;
+      (splitBudget ? !affordableSlice : wholeBudgetImpact.exceedsSectorGuard === true);
 
     const eligible =
       !atOrAboveTarget &&
@@ -243,7 +254,7 @@ export function buildRecoveryAllocationCandidates({
       wholeBudgetProjectedSectorWeight:
         wholeBudgetImpact.projectedSectorWeight,
       maxAdditionalBeforeSectorGuard:
-        wholeBudgetImpact.maxAdditionalBeforeSectorGuard
+        splitBudget ? standaloneCap : wholeBudgetImpact.maxAdditionalBeforeSectorGuard
     };
   });
 
@@ -316,7 +327,8 @@ export function buildGoalPreservingDiversifiedRecoveryAllocation({
     opportunities,
     targetSectorWeights,
     recoveryAmount,
-    sectorLimitPercent
+    sectorLimitPercent,
+    splitBudget: true
   });
 
   if (!(base.amount > 0)) {
@@ -365,7 +377,7 @@ export function buildGoalPreservingDiversifiedRecoveryAllocation({
     const sectorGuardCap = positive(row.maxAdditionalBeforeSectorGuard);
     if (sectorGuardCap > 0) budget = Math.min(budget, sectorGuardCap);
 
-    budget = round(budget) || 0;
+    budget = Math.floor(Math.min(budget, Math.max(0,base.amount-allocated))*100)/100 || 0;
     allocated += budget;
 
     const price = positive(row.price);
@@ -406,7 +418,13 @@ export function buildGoalPreservingDiversifiedRecoveryAllocation({
     };
   });
 
-  const usableAllocation = allocation.filter((x) => x.proposedAmount > 0);
+  const usableAllocation = allocation.filter((x) =>
+    x.proposedAmount > 0 && x.approximateQuantity > 0 &&
+    x.projectedSectorWeight !== null && x.projectedSectorWeight < sectorLimitPercent
+  );
+  if(new Set(usableAllocation.map(x=>x.sector)).size < minimumDistinctSectors){
+    return {status:"INSUFFICIENT_DIVERSIFIED_EVIDENCE",reason:"FEWER_THAN_TWO_AFFORDABLE_GUARDED_SECTORS",...base,allocation:[]};
+  }
   const usedBudget = round(
     usableAllocation.reduce((s, x) => s + x.proposedAmount, 0)
   ) || 0;

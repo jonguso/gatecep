@@ -27,12 +27,18 @@ export async function loadCurrentGoalRecoveryOptions({
   const requestedId = clean(goalId);
   const requestedName = key(goalName);
 
-  const selected =
-    advice.find((item) => requestedId && clean(item?.goal?.id) === requestedId) ||
-    advice.find((item) => requestedName && key(item?.goal?.name) === requestedName) ||
-    result?.experience?.journey?.topPriorityGoal ||
-    advice[0] ||
-    null;
+  // An explicit goal never falls back to a different investor goal.
+  const matches = requestedId
+    ? advice.filter((item) => clean(item?.goal?.id ?? item?.progress?.goal?.id) === requestedId)
+    : requestedName
+      ? advice.filter((item) => key(item?.goal?.name ?? item?.progress?.goal?.name) === requestedName)
+      : [];
+  if ((requestedId || requestedName) && matches.length !== 1) {
+    throw new Error("The selected goal is unavailable or ambiguous. Return to Wealth Journey and select it again.");
+  }
+  const selected = requestedId || requestedName
+    ? matches[0]
+    : result?.experience?.journey?.topPriorityGoal || advice[0] || null;
 
   const recovery = selected?.recovery || {};
   const scenarios = safeArray(recovery?.scenarios);

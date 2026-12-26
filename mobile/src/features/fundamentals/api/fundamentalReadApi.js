@@ -50,7 +50,8 @@ async function readJsonResponse(
 
 export async function loadPublishedFundamental({
   accessToken,
-  symbol
+  symbol,
+  signal
 } = {}) {
   const token =
     requireAccessToken(
@@ -70,6 +71,8 @@ export async function loadPublishedFundamental({
       {
         method:
           "GET",
+        signal,
+        cache: "no-store",
 
         headers: {
           Authorization:

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -7,7 +7,11 @@ import {
   Text,
   View
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { buildRankedRecoveryOptions, rankedRecoveryRoute, buildRankedCoachConversation } from "../src/features/wealth-journey/goalRecoveryRankedScenarioService";
+import { requireRealAdvisoryContext } from "../src/services/trade/brokerActionPlanStore";
+import { startDecisionConversation } from "../src/features/trading/coachGDecisionConversationSession";
+import { requestFloatingCoachGOpen } from "../src/features/trading/floatingCoachGActivationService";
 
 import {
   loadCurrentGoalRecoveryOptions
@@ -17,24 +21,52 @@ export default function GoalRecoveryOptionsScreen() {
   const params = useLocalSearchParams();
   const goalId = first(params?.goalId);
   const goalName = first(params?.goalName);
+  const scenarioId = first(params?.scenarioId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [data, setData] = useState(null);
   const [index, setIndex] = useState(0);
 
-  useEffect(() => {
-    loadCurrentGoalRecoveryOptions({ goalId, goalName })
-      .then(setData)
-      .catch((loadError) =>
-        setError(loadError?.message || "Unable to load recovery options.")
-      )
-      .finally(() => setLoading(false));
-  }, [goalId, goalName]);
+  const admission = React.useRef(null);
+  useFocusEffect(React.useCallback(() => {
+    let active = true;
+    let pending = false;
+    admission.current = null;
+    setData(null); setError(""); setLoading(true);
+    async function load() {
+      try {
+        const expected = await requireRealAdvisoryContext();
+        const result = await loadCurrentGoalRecoveryOptions({ goalId, goalName });
+        await requireRealAdvisoryContext(expected);
+        if (!active) return;
+        admission.current = expected;
+        setData(result);
+        const found = buildRankedRecoveryOptions(result).findIndex(x=>x.id===scenarioId);
+        if(scenarioId && found < 0){setData(null);setError("The selected recovery option is no longer available. Return to Wealth Journey.");return;}
+        setIndex(found >= 0 ? found : 0);
+      } catch {
+        if(active) setError("The selected REAL goal or recovery evidence is unavailable. Return to Wealth Journey and retry.");
+      } finally { if(active) setLoading(false); }
+    }
+    load();
+    const timer = setInterval(async () => {
+      if (!admission.current || pending) return;
+      pending=true;
+      try { await requireRealAdvisoryContext(admission.current); }
+      catch { if(active){ admission.current=null;setData(null);setError("REAL access expired. Return to Portfolio and reauthenticate."); } }
+      finally { pending=false; }
+    }, 250);
+    return () => { active=false;clearInterval(timer);admission.current=null; };
+  }, [goalId,goalName,scenarioId]));
 
-  const scenarios = useMemo(
-    () => (Array.isArray(data?.scenarios) ? data.scenarios : []),
-    [data]
-  );
+  async function withAdmission(action) {
+    const expected=admission.current;
+    if(!expected)return;
+    try {await requireRealAdvisoryContext(expected);if(admission.current===expected)action();}
+    catch {if(admission.current===expected){admission.current=null;setData(null);setError("REAL access expired. Return to Portfolio and reauthenticate.");}}
+  }
+
+  const scenarios = useMemo(() => buildRankedRecoveryOptions(data), [data]);
   const scenario = scenarios[index] || null;
   const recommended = scenario?.id === data?.recommendedScenarioId;
 
@@ -86,7 +118,7 @@ export default function GoalRecoveryOptionsScreen() {
             <Text style={styles.summaryTitle}>
               {scenarios.length} possible ways to improve the plan
             </Text>
-            <Text style={styles.bodyText}>{data?.narrative}</Text>
+            <Text style={styles.bodyText}>Compare the ranked planning alternatives and the one-time funding estimate. Review a simulation before deciding whether to change any saved goal.</Text>
           </View>
 
           <View style={styles.pagerHeader}>
@@ -102,11 +134,8 @@ export default function GoalRecoveryOptionsScreen() {
             <Text style={styles.optionTitle}>{scenario.title}</Text>
             <Text style={styles.strategy}>{label(scenario.strategy)}</Text>
 
-            <Metric label="Feasibility" value={label(scenario.feasibility)} />
-            <Metric
-              label="Feasibility Score"
-              value={`${Number(scenario?.feasibilityScore || 0).toFixed(0)}/100`}
-            />
+            {scenario?.feasibility ? <Metric label="Feasibility" value={label(scenario.feasibility)} /> : null}
+            {Number.isFinite(scenario?.feasibilityScore) ? <Metric label="Feasibility Score" value={`${scenario.feasibilityScore.toFixed(0)}/100`} /> : null}
 
             <Info title="What this changes" text={scenario.description} />
             <Info title="Trade-off" text={scenario.tradeoff} warning />
@@ -128,6 +157,19 @@ export default function GoalRecoveryOptionsScreen() {
               text={scenario.coachGQuestion}
               coach
             />
+            {rankedRecoveryRoute(data,scenario) ? <Pressable
+              style={[styles.pagerButton,{marginTop:12,backgroundColor:"#218da9"}]}
+              onPress={()=>withAdmission(()=>router.push(rankedRecoveryRoute(data,scenario)))}>
+              <Text style={styles.pagerButtonText}>{scenario.strategy==="ADD_MONEY_NOW"?"Simulate additional funding":"Simulate this option"}</Text>
+            </Pressable> : null}
+            <Pressable style={styles.backButton} onPress={()=>withAdmission(()=>{
+              const request=buildRankedCoachConversation(data,scenario);
+              if(!request)return;
+              startDecisionConversation(request);
+              requestFloatingCoachGOpen({source:"GOAL_RECOVERY_OPTION",question:request.openingQuestion,context:request.scenario});
+            })}>
+              <Text style={styles.backButtonText}>Discuss this option with Coach G</Text>
+            </Pressable>
           </View>
 
           <View style={styles.pagerActions}>

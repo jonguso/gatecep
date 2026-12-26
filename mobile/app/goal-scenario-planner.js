@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import { loadRealCurrentInvestorWealthJourney } from "../src/features/wealth-journey/realWealthJourneyRuntime";
 import { loadUnifiedPortfolioRuntime } from "../src/portfolio/unifiedPortfolioApi";
 import { buildGoalDiversificationScenario } from "../src/features/wealth-journey/goalDiversificationScenarioService";
 import { readRecoveryOptionContext, initialRecoveryProposal, buildRecoveryOptionProjection } from "../src/features/wealth-journey/goalRecoveryOptionScenarioService";
+import {loadCurrentGoalRecoveryOptions} from "../src/features/wealth-journey/goalRecoveryOptionsService";
+import {loadCanonicalRealWealthMetrics} from "../src/features/wealth-journey/canonicalRealWealthMetricsService";
+import {readRankedRecoveryContext,buildRankedRecoveryProjection,rankedRecoveryBackRoute} from "../src/features/wealth-journey/goalRecoveryRankedScenarioService";
+import {requireRealAdvisoryContext} from "../src/services/trade/brokerActionPlanStore";
+import RecoverySecurityDrilldown from "../src/features/wealth-journey/components/RecoverySecurityDrilldown";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
@@ -13,10 +18,114 @@ export default function GoalScenarioPlanner() {
   const params = useLocalSearchParams();
   const serialized = JSON.stringify(params);
   const context = useMemo(() => readRecoveryOptionContext(JSON.parse(serialized)), [serialized]);
+  if (params.rankedRecoveryGoalId !== undefined || params.rankedRecoveryId !== undefined) {
+    return <RankedRecoverySimulation key={JSON.stringify([params.rankedRecoveryGoalId,params.rankedRecoveryId])} goalId={params.rankedRecoveryGoalId} id={params.rankedRecoveryId}/>;
+  }
   if (params.recoveryOption !== undefined) {
     return <RecoveryOptionSimulation key={JSON.stringify([context.option, context.origin])} context={context} />;
   }
   return <StandardGoalScenarioPlanner />;
+}
+
+
+function RankedRecoverySimulation({goalId,id}) {
+  const {width}=useWindowDimensions();
+  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[context,setContext]=useState(null),[edits,setEdits]=useState({});
+  const admission=React.useRef(null);
+  useFocusEffect(React.useCallback(()=>{
+    let active=true,pending=false;
+    admission.current=null;setContext(null);setError("");setLoading(true);
+    (async()=>{
+      try {
+        const expected=await requireRealAdvisoryContext();
+        const [data,wealth]=await Promise.all([loadCurrentGoalRecoveryOptions({goalId}),loadCanonicalRealWealthMetrics()]);
+        await requireRealAdvisoryContext(expected);
+        if(!active)return;
+        const next=readRankedRecoveryContext(data,wealth,goalId,id);
+        if(!next.valid){setError(next.message);return;}
+        admission.current=expected;setContext(next);setEdits(Object.fromEntries(Object.entries(next.initial).map(([k,v])=>[k,String(v)])));
+      }catch{if(active)setError("Unable to verify the selected REAL goal and portfolio evidence.");}
+      finally{if(active)setLoading(false);}
+    })();
+    const timer=setInterval(async()=>{
+      if(!admission.current||pending)return;pending=true;
+      try{await requireRealAdvisoryContext(admission.current);}
+      catch{if(active){admission.current=null;setContext(null);setError("REAL access expired. Reauthenticate from Portfolio.");}}
+      finally{pending=false;}
+    },250);
+    return()=>{active=false;clearInterval(timer);admission.current=null;};
+  },[goalId,id]));
+  const projection=useMemo(()=>context?buildRankedRecoveryProjection(context,edits):null,[context,edits]);
+  const edit=k=>value=>setEdits(old=>({...old,[k]:value}));
+  const b=context?.b,type=context?.type;
+  async function reviewFunding(){
+    const expected=admission.current;
+    if(!expected||!projection?.valid||type!=="ADD_NOW")return;
+    try{
+      await requireRealAdvisoryContext(expected);
+      if(admission.current!==expected)return;
+      router.push({pathname:"/goal-recovery-allocation",params:{
+        goalName:String(context.goal.name||"Financial Goal"),targetAmount:String(b.targetAmount),
+        targetDate:b.targetDate,monthlyContribution:String(b.monthlyContribution),
+        recoveryAmount:String(projection.additionalNow),projectedShortfall:String(context.baseline.goalGap),
+        projectedValue:String(context.baseline.trajectory.projectedValue),
+        sectorTargetsJson:JSON.stringify(Object.fromEntries(context.baseline.sectorPlan.map(x=>[x.sector,x.targetPercentage])))
+      }});
+    }catch{setContext(null);setError("REAL access expired. Reauthenticate from Portfolio.");}
+  }
+  return <ScrollView style={styles.screen} contentContainerStyle={[styles.content,width>=720&&styles.av3bContentWide,width<720&&styles.av3bContentCompact,width<480&&styles.av3bContentNarrow]}>
+    <InvestorTopChromeHeader compact={width<720}>
+      <Text style={styles.eyebrow}>COACH G • SIMULATION ONLY</Text>
+      <Text style={styles.title}>{context?.option?.title||"Recovery Simulation"}</Text>
+      <Text style={styles.subtitle}>Compare the selected recovery option. Nothing changes automatically.</Text>
+    </InvestorTopChromeHeader>
+    {loading?<ActivityIndicator color="#67e8f9"/>:null}
+    {error?<View style={styles.warning}><Text style={styles.warningTitle}>Scenario unavailable</Text><Text style={styles.body}>{error}</Text></View>:null}
+    {!loading&&!error&&context&&b?<><View style={styles.card}>
+      <Text style={styles.cardTitle}>{context.goal.name}</Text>
+      <Text style={styles.muted}>Assumptions as of {b.asOfDate} · illustrative annual return {b.annualReturnPercentage}%</Text>
+      <View style={styles.metrics}>
+        <Metric label="Saved target" value={`KES ${money(b.targetAmount)}`}/>
+        <Metric label="Saved target date" value={b.targetDate}/>
+        <Metric label="Original monthly contribution" value={`KES ${money(b.monthlyContribution)}`}/>
+        <Metric label="Original projected shortfall" value={`KES ${money(context.baseline.goalGap)}`}/>
+      </View></View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Compare recovery assumptions</Text>
+        {["MONTHLY","BALANCED"].includes(type)?<Field label="Simulated monthly contribution (KES)" value={edits.monthlyContribution} onChangeText={edit("monthlyContribution")} numeric/>:<Metric label="Unchanged monthly contribution" value={`KES ${money(b.monthlyContribution)}`}/>}
+        {["TIMELINE","BALANCED"].includes(type)?<Field label="Simulated target date (YYYY-MM-DD)" value={edits.targetDate} onChangeText={edit("targetDate")}/>:<Metric label="Unchanged target date" value={b.targetDate}/>}
+        {type==="TARGET"?<Field label="Illustrative reduced target (KES)" value={edits.targetAmount} onChangeText={edit("targetAmount")} numeric/>:null}
+        {type==="ADD_NOW"?<Field label="Additional one-time scenario funding (KES)" value={edits.additionalNow} onChangeText={edit("additionalNow")} numeric/>:null}
+        {["ALLOCATION","LIQUIDITY","CONTINUE"].includes(type)?<Text style={styles.body}>Review only. No increase in return, sale proceeds or new cash is assumed.</Text>:null}
+        <Text style={styles.muted}>{context.option.tradeoff}</Text>
+      </View>
+      {projection?.valid?<><View style={styles.card}>
+        <Text style={styles.cardTitle}>Goal impact</Text>
+        <View style={styles.metrics}>
+          <Metric label="Original projected value" value={`KES ${money(projection.originalProjectedValue)}`}/>
+          <Metric label="Simulated projected value" value={`KES ${money(projection.trajectory.projectedValue)}`}/>
+          <Metric label="Simulated target" value={`KES ${money(projection.trajectory.targetAmount)}`}/>
+          <Metric label="Remaining simulated shortfall" value={`KES ${money(projection.goalGap)}`} danger={projection.goalGap>0}/>
+          {type==="TARGET"?<Metric label="Shortfall against saved target" value={`KES ${money(Math.max(0,b.targetAmount-projection.trajectory.projectedValue))}`}/>:null}
+          <Metric label="Months remaining" value={String(projection.trajectory.monthsRemaining)}/>
+        </View>
+        <Text style={projection.goalGap>0?styles.warningText:styles.successText}>{projection.goalGap>0?"This scenario still has a projected shortfall.":"The simulated target is reached under these assumptions. Returns are not guaranteed."}</Text>
+      </View>
+      {type==="ADD_NOW"?<Pressable style={styles.preset} onPress={reviewFunding}><Text style={styles.presetText}>Review evidence-supported funding allocation</Text></Pressable>:null}
+      {!["ADD_NOW","LIQUIDITY","CONTINUE"].includes(type)?<View style={styles.card}>
+        <Text style={styles.cardTitle}>Illustrative contribution routing</Text>
+        <RouteRow label="Defensive allocation target" value={projection.contributionPlan.defensive}/>
+        <RouteRow label="Future equity contributions" value={projection.contributionPlan.equitySectors}/>
+        {projection.sectorPlan.map(row=><View key={row.sector}>
+          <View style={styles.sectorRow}><Text style={styles.sectorName}>{row.sector}</Text><Text style={styles.muted}>{row.currentPercentage.toFixed(1)}% → {row.simulatedPercentage.toFixed(1)}%</Text></View>
+          <RecoverySecurityDrilldown sectorRow={row} sectorPlan={projection.sectorPlan} months={projection.trajectory.monthsRemaining} currentValue={b.currentValue} includeCash={context.includeCash}/>
+        </View>)}
+      </View>:null}
+      </>:<View style={styles.warning}><Text style={styles.warningTitle}>Invalid assumptions</Text><Text style={styles.body}>{projection?.message||"Enter valid simulation assumptions."}</Text></View>}
+      <View style={styles.warning}><Text style={styles.warningTitle}>Simulation safeguards</Text><Text style={styles.body}>No saved goal, contribution, cash, holdings, Investor DNA or order has changed. Coach G is available separately from the top-right control.</Text></View>
+    </>:null}
+    <Pressable style={styles.preset} onPress={()=>router.replace(rankedRecoveryBackRoute(goalId,id))}><Text style={styles.presetText}>‹ Back to selected recovery option</Text></Pressable>
+  </ScrollView>;
 }
 
 function StandardGoalScenarioPlanner() {
@@ -153,7 +262,7 @@ function StandardGoalScenarioPlanner() {
         <View style={[styles.card, viewportWidth < 480 && styles.av3ahCardNarrow]}>
           <Text style={styles.cardTitle}>Contribution routing</Text>
           <Text style={styles.body}>MMF is one allocation destination—not the entire goal solution.</Text>
-          <RouteRow label="Verified MMF / fixed income" value={scenario.contributionPlan.defensive} compact={viewportWidth < 520} />
+          <RouteRow label="Illustrative MMF / fixed-income allocation" value={scenario.contributionPlan.defensive} compact={viewportWidth < 520} />
           <RouteRow label="Underweight equity sectors" value={scenario.contributionPlan.equitySectors} compact={viewportWidth < 520} />
           <RouteRow label="Total planned contributions" value={scenario.contributionPlan.total} compact={viewportWidth < 520} />
           <Text style={styles.muted}>Defensive allocation gap: KES {money(scenario.defensivePlan.gap)} at a {scenario.defensivePlan.targetPercentage.toFixed(1)}% illustrative target.</Text>
@@ -254,10 +363,10 @@ function RecoveryOptionSimulation({ context }) {
         </View>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Illustrative contribution routing</Text>
-          <RouteRow label="Verified MMF / fixed income" value={projection.contributionPlan.defensive} compact={width < 520} />
+          <RouteRow label="Illustrative MMF / fixed-income allocation" value={projection.contributionPlan.defensive} compact={width < 520} />
           <RouteRow label="Underweight equity sectors" value={projection.contributionPlan.equitySectors} compact={width < 520} />
           <RouteRow label="Total planned contributions" value={projection.contributionPlan.total} compact={width < 520} />
-          {projection.sectorPlan.map(row => <View key={row.sector} style={styles.sectorRow}><Text style={styles.sectorName}>{row.sector}</Text><Text style={styles.muted}>{row.currentPercentage.toFixed(1)}% → {row.simulatedPercentage.toFixed(1)}%</Text></View>)}
+          {projection.sectorPlan.map(row => <View key={row.sector}><View style={styles.sectorRow}><Text style={styles.sectorName}>{row.sector}</Text><Text style={styles.muted}>{row.currentPercentage.toFixed(1)}% → {row.simulatedPercentage.toFixed(1)}%</Text></View><RecoverySecurityDrilldown sectorRow={row} sectorPlan={projection.sectorPlan} months={projection.trajectory.monthsRemaining} currentValue={evidence.currentValue}/></View>)}
         </View>
       </> : <View style={styles.warning}><Text style={styles.warningTitle}>Scenario unavailable</Text><Text style={styles.body}>{projection?.message || "Enter valid assumptions for this recovery option."}</Text></View>}
       <View style={styles.warning}><Text style={styles.warningTitle}>Simulation safeguards</Text><Text style={styles.body}>No trades, transfers, goal updates, contribution changes, or REAL portfolio changes have been made. Coach G remains available separately from the top-right control.</Text></View>
@@ -266,7 +375,7 @@ function RecoveryOptionSimulation({ context }) {
   </ScrollView>;
 }
 
-function Field({ label, value, onChangeText, numeric }) { return <View style={[styles.field, styles.av3bField, styles.av3ahField]}><Text style={styles.inputLabel}>{label}</Text><TextInput style={styles.input} value={value} onChangeText={onChangeText} keyboardType={numeric ? "decimal-pad" : "default"} /></View>; }
+function Field({ label, value, onChangeText, numeric }) { return <View style={[styles.field, styles.av3ahField]}><Text style={styles.inputLabel}>{label}</Text><TextInput style={styles.input} value={value} onChangeText={onChangeText} keyboardType={numeric ? "decimal-pad" : "default"} /></View>; }
 function Metric({ label, value, danger }) { return <View style={[styles.metric, styles.av3ahMetric]}><Text style={styles.inputLabel}>{label}</Text><Text style={danger ? styles.dangerValue : styles.metricValue}>{value}</Text></View>; }
 function RouteRow({ label, value, compact }) { return <View style={[styles.routeRow, compact && styles.av3ahRouteRowCompact]}><Text style={[styles.body, styles.av3ahRouteLabel]}>{label}</Text><Text style={[styles.metricValue, compact && styles.av3ahRouteValueCompact]}>KES {money(value)}</Text></View>; }
 function Preset({ label, onPress }) { return <Pressable style={[styles.preset, styles.av3ahPreset]} onPress={onPress}><Text style={styles.presetText}>{label}</Text></Pressable>; }

@@ -518,6 +518,10 @@ export default function WealthJourneyScreen() {
                 experience
                   .coachGPrompt
               }
+              hasGoalRecoveryAction={Boolean(experience?.coachGPrompt?.goalId &&
+                summary?.goals?.some(goal => goal?.id === experience.coachGPrompt.goalId &&
+                  goal?.nextAction?.action === "REVIEW_RECOVERY_OPTIONS" &&
+                  Array.isArray(goal?.recovery?.scenarios) && goal.recovery.scenarios.length > 0))}
             />
           ) : null}
 
@@ -613,7 +617,11 @@ export default function WealthJourneyScreen() {
         </Text>
       </View>
 
-      <InvestorJourneyNavigation stage="goals" onRefresh={() => loadJourney({ forceProviderReset: true })} nextLabel="Continue to Goal Recovery Simulation" />
+      <InvestorJourneyNavigation stage="goals" onRefresh={() => loadJourney({ forceProviderReset: true })} nextLabel="Continue to Goal Recovery" onNext={() => {
+        const priority=summary?.goals?.find(goal=>goal.id===experience?.coachGPrompt?.goalId && goal.recovery?.scenarios?.length);
+        if(priority?.id) router.push({pathname:"/goal-recovery-options",params:{goalId:priority.id}});
+        else router.push("/goal-scenario-planner");
+      }} />
     </ScrollView>
   );
 }
@@ -718,7 +726,8 @@ function ReadinessBanner({
 }
 
 function CoachPriority({
-  prompt
+  prompt,
+  hasGoalRecoveryAction = false
 }) {
   return (
     <View
@@ -778,7 +787,7 @@ function CoachPriority({
         </View>
       ) : null}
 
-      {prompt?.route === "/goal-recovery-options" ? (
+      {prompt?.route === "/goal-recovery-options" && !hasGoalRecoveryAction ? (
         <Pressable
           style={styles.recoveryRouteButton}
           onPress={() =>

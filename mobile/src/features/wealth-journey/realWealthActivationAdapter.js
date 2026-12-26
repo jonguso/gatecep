@@ -57,7 +57,8 @@ export async function loadActivatedWealthJourneyContext(options = {}) {
       goals,
       contributionBehavior,
       portfolio: {
-        currentValue: all?.totalValue ?? null,
+        // The goal engine adds availableCash separately. totalValue already includes cash.
+        currentValue: all?.holdingsValue ?? null,
         totalMarketValue: all?.holdingsValue ?? null,
         availableCash: all?.availableCash ?? null,
         holdings: all?.holdings || [],

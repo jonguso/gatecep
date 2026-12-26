@@ -10,13 +10,7 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
-import {
-  loadCanonicalRealWealthMetrics
-} from "../src/features/wealth-journey/canonicalRealWealthMetricsService";
-
-import {
-  loadCoachGTopInvestmentOpportunities
-} from "../src/features/investment-intelligence/investmentAdvisorService";
+import { loadRecoverySecurityEvidence } from "../src/features/wealth-journey/goalRecoverySecurityEvidenceRuntime";
 
 import {
   buildGoalPreservingDiversifiedRecoveryAllocation
@@ -62,20 +56,6 @@ function safeJson(value, fallback = {}) {
   } catch {
     return fallback;
   }
-}
-
-function listFromAdvice(value) {
-  if (Array.isArray(value)) return value;
-  if (!value || typeof value !== "object") return [];
-  const candidates = [
-    value.opportunities,
-    value.recommendations,
-    value.items,
-    value.data,
-    value.topOpportunities,
-    value.investments
-  ];
-  return candidates.find(Array.isArray) || [];
 }
 
 function money(v) {
@@ -237,6 +217,7 @@ function GoalRecoveryAllocationContent({ admission }) {
   const [error, setError] = useState("");
   const [realWealth, setRealWealth] = useState(null);
   const [opportunities, setOpportunities] = useState([]);
+  const [marketScreen,setMarketScreen]=useState(null);
 
   const goalName = first(params, ["goalName"]) || "Financial Goal";
   const targetAmount = num(first(params, ["targetAmount"]));
@@ -262,19 +243,22 @@ function GoalRecoveryAllocationContent({ admission }) {
         setLoading(true);
         setError("");
 
-        const [wealth, advice] = await Promise.all([
-          loadCanonicalRealWealthMetrics(),
-          loadCoachGTopInvestmentOpportunities().catch(() => [])
-        ]);
-
+        const {wealth,evidence} = await loadRecoverySecurityEvidence(admission.context);
         await admission.requireCurrent();
-
         if (!active) return;
+        if (evidence.status !== "AVAILABLE") {
+          setRealWealth(null);setOpportunities([]);
+          setError(evidence.message + " This does not establish that no eligible securities exist.");
+          return;
+        }
         setRealWealth(wealth);
-        setOpportunities(listFromAdvice(advice));
+        setMarketScreen(evidence.marketScreen??null);
+        setOpportunities(evidence.buyCandidates);
       } catch (e) {
         if (!active) return;
-        setError(e?.message || "Unable to build the recovery allocation.");
+        setRealWealth(null);
+        setOpportunities([]);
+        setError("Unable to load the authenticated REAL wealth or investment evidence. Return and retry. This does not establish that no eligible securities exist.");
       } finally {
         if (active) setLoading(false);
       }
@@ -468,7 +452,7 @@ function GoalRecoveryAllocationContent({ admission }) {
 
       <Text style={styles.body}>
         This is a temporary recovery scenario. Your REAL cash and holdings remain unchanged.
-        Coach G only uses securities supported by the existing investment-intelligence evidence.
+        Coach G reviews existing REAL holdings and quoted NSE equities with approved published fundamentals and sufficient research evidence. No new security is selected from price alone.
       </Text>
 
       <View style={styles.card}>
@@ -498,14 +482,22 @@ function GoalRecoveryAllocationContent({ admission }) {
         </View>
       ) : null}
 
+      {!loading && !error && marketScreen ? (
+        <View style={styles.card}>
+          <Text style={styles.section}>Published NSE research coverage</Text>
+          <Text style={styles.body}>{marketScreen.quotedCandidateCount} quoted non-held equity candidates · {marketScreen.reviewedCount} modeled · {marketScreen.eligibleNewCount} passed the research gate.</Text>
+          <Text style={styles.small}>{marketScreen.missingCount} without published records · {marketScreen.rejectedCount} insufficient or unsuitable · {marketScreen.failedCount} failed reads/models · {marketScreen.excludedInstrumentCount} ETF/REIT candidates need instrument-specific research.</Text>
+          {marketScreen.status!=="COMPLETE"?<Text style={styles.body}>Market screen incomplete or unavailable ({marketScreen.reason}). A missing recommendation does not establish market-wide ineligibility.</Text>:null}
+        </View>
+      ) : null}
       {!loading && !error && allocation?.status === "AVAILABLE" ? (
         <>
           <View style={styles.card}>
             <Text style={styles.section}>Coach G proposed use of the recovery funding</Text>
             <Text style={styles.body}>
               The allocation is spread across distinct evidence-supported sectors.
-              A sector at or above its saved target, or one that would breach the existing
-              40% concentration guard, is not eligible for new recovery capital.
+              A sector at or above its applicable sector target, or one that would breach the existing
+              40% concentration guard, is not eligible for new recovery capital. Each allocation slice is also tested independently; some scenario funding may remain unallocated.
             </Text>
 
             {(allocation?.allocation || []).map((row) => (
@@ -516,10 +508,12 @@ function GoalRecoveryAllocationContent({ admission }) {
                 </View>
                 <Text style={styles.sector}>{row.sector}</Text>
                 <Text style={styles.body}>{row.rationale}</Text>
+                {opportunities.find(x=>x.symbol===row.symbol)?.publication ? <Text style={styles.small}>New NSE security · published financial period {opportunities.find(x=>x.symbol===row.symbol).publication.periodEnd} · revision {opportunities.find(x=>x.symbol===row.symbol).publication.revisionNumber} · modeled buy ceiling {money(opportunities.find(x=>x.symbol===row.symbol).modelBuyUnder)}</Text> : <Text style={styles.small}>Existing REAL holding · Coach G holding evidence</Text>}
+                <Text style={styles.small}>{opportunities.find(x=>x.symbol===row.symbol)?.priceStatus} · {opportunities.find(x=>x.symbol===row.symbol)?.marketDate} · {opportunities.find(x=>x.symbol===row.symbol)?.priceSource}</Text>
                 <Text style={styles.small}>
                   Sector: {pct(row.currentSectorWeight)} → {pct(row.projectedSectorWeight)}
                   {row.targetSectorWeight !== null
-                    ? ` · saved target ${pct(row.targetSectorWeight)}`
+                    ? ` · sector target ${pct(row.targetSectorWeight)}`
                     : ""}
                 </Text>
                 <Text style={styles.small}>
@@ -558,19 +552,20 @@ function GoalRecoveryAllocationContent({ admission }) {
       !error &&
       allocation?.status !== "AVAILABLE" ? (
         <View style={styles.warningCard}>
-          <Text style={styles.warningTitle}>No diversified recommendation manufactured</Text>
+          <Text style={styles.warningTitle}>No eligible diversified basket from the reviewed evidence</Text>
           <Text style={styles.body}>
-            GateCEP does not currently have enough evidence-supported eligible securities
+            The reviewed holdings and available published research do not provide enough evidence-supported eligible securities
             across at least two compatible sectors. Coach G will not force the full recovery
             amount into one security merely to create a recommendation.
           </Text>
           <Text style={styles.small}>
+            Scope: existing REAL holdings and screened quoted NSE equities. Incomplete source coverage is not a conclusion about the entire market.
             Status: {allocation?.status || "UNAVAILABLE"} · {allocation?.reason || "Evidence unavailable"}
           </Text>
         </View>
       ) : null}
 
-      {allocation?.status === "AVAILABLE" ? (
+      {!loading && !error && allocation?.status === "AVAILABLE" ? (
         <Pressable
           style={styles.primary}
           onPress={openProjectedPortfolioPreview}
