@@ -9,7 +9,7 @@ function getRefreshIntervalMs() {
   return Math.max(300000, Number(process.env.MARKET_EOD_SCHEDULER_CHECK_MS || 900000));
 }
 
-async function runEodCycle(label) {
+async function runEodCycle(label, afterMarketCycle = null) {
   let collectionError = null;
   try {
     const collection = await collectVerifiedEodIfDue();
@@ -34,10 +34,17 @@ async function runEodCycle(label) {
   broadcastPortfolioUpdatesForActiveUsers().catch((error) => {
     console.log("Live portfolio broadcast failed:", error.message);
   });
+  // Independent, optional server-owned evidence recording. Never block or
+  // replace the verified EOD collection, cache refresh or portfolio broadcast.
+  if (typeof afterMarketCycle === "function") {
+    Promise.resolve().then(afterMarketCycle).catch(() => {
+      console.log("REAL historical valuation cycle unavailable.");
+    });
+  }
   return result;
 }
 
-export function startMarketCacheScheduler() {
+export function startMarketCacheScheduler({ afterMarketCycle = null } = {}) {
   if (refreshTimer) {
     return {
       ok: true,
@@ -49,14 +56,14 @@ export function startMarketCacheScheduler() {
 
   const intervalMs = getRefreshIntervalMs();
 
-  runEodCycle("Market cache initial load")
+  runEodCycle("Market cache initial load", afterMarketCycle)
     .catch((error) => {
       console.log("Market cache initial load failed:", error.message);
     });
 
   refreshTimer = setInterval(async () => {
     try {
-      await runEodCycle("Market cache checked");
+      await runEodCycle("Market cache checked", afterMarketCycle);
     } catch (error) {
       console.log("Market cache refresh failed:", error.message);
     }

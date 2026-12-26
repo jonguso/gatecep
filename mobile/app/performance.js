@@ -26,8 +26,10 @@ import {
   getRealGrantExpiry
 } from "../src/features/auth/realGrantSession.uat01j3";
 import {
-  readProductMode
+  readProductMode, subscribePracticeSelection
 } from "../src/features/auth/realProductModeSession.uat01k1";
+import { getRealValuationHistory } from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+import { buildRecordedValuationPlot, recordedMoney } from "../src/features/performance/realValuationHistoryService";
 import { summarizeCurrentContributors } from "../src/features/analytics/investorAnalyticsOverviewService";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
@@ -52,6 +54,7 @@ export default function Performance() {
   const [realAccessError, setRealAccessError] = useState("");
   const [loading, setLoading] = useState(true);
   const [snapshots, setSnapshots] = useState([]);
+  const [valuationHistory, setValuationHistory] = useState({status:"LOADING",observations:[],hasMore:false});
   const [canonicalMetrics, setCanonicalMetrics] = useState(null);
   const [currentHealth, setCurrentHealth] = useState(null);
   const [historicalSummary, setHistoricalSummary] = useState(null);
@@ -80,6 +83,7 @@ export default function Performance() {
 
   const clearProtectedPerformance = useCallback(() => {
     setSnapshots([]);
+    setValuationHistory({status:"LOADING",observations:[],hasMore:false});
     setCanonicalMetrics(null);
     setCurrentHealth(null);
     setHistoricalSummary(null);
@@ -213,6 +217,43 @@ export default function Performance() {
       setCurrentHealth(result?.healthAssessment ?? null);
       setHistoricalSummary(null);
       setBenchmarkGoalIntel(null);
+
+      // Current verified figures remain visible even when optional history is
+      // empty or unavailable. Never populate the legacy return/risk model.
+      setLoading(false);
+      let history;
+      try {
+        history = await getRealValuationHistory();
+      } catch (historyError) {
+        if (!current()) return;
+        const currentToken = await getStoredAccessToken();
+        if (!current()) return;
+        if (
+          currentToken !== token || readProductMode(currentToken) !== "REAL" ||
+          readRealGrant(currentToken) !== grant || getRealGrantExpiry(currentToken) !== expiry ||
+          expiry <= Date.now() || historyError?.status === 401 || historyError?.status === 403
+        ) {
+          expire();
+          return;
+        }
+        setValuationHistory({
+          status:historyError?.code === "REAL_VALUATION_HISTORY_HELD" ? "HELD" : "UNAVAILABLE",
+          observations:[],hasMore:false
+        });
+        return;
+      }
+      if (!current()) return;
+      const historyToken = await getStoredAccessToken();
+      if (!current()) return;
+      if (
+        historyToken !== token || readProductMode(historyToken) !== "REAL" ||
+        readRealGrant(historyToken) !== grant || getRealGrantExpiry(historyToken) !== expiry ||
+        expiry <= Date.now()
+      ) {
+        expire();
+        return;
+      }
+      setValuationHistory(history);
     } catch (error) {
       if (!current()) return;
 
@@ -252,9 +293,17 @@ export default function Performance() {
   useFocusEffect(
     useCallback(() => {
       performanceFocused.current = true;
+      const unsubscribe = subscribePracticeSelection(() => {
+        ++performanceGeneration.current;
+        clearExpiryTimer();
+        clearProtectedPerformance();
+        setLoading(false);
+        setRealAccessError("REAL_STEP_UP_REQUIRED");
+      });
       loadAuthorizedPerformance();
 
       return () => {
+        unsubscribe();
         performanceFocused.current = false;
         ++performanceGeneration.current;
         clearExpiryTimer();
@@ -558,11 +607,7 @@ export default function Performance() {
           ) : <View style={styles.card}><Text style={styles.cardTitle}>Current holding attribution</Text><Text style={styles.body}>Verified invested-cost evidence is incomplete.</Text></View>}
 
           {!historyAvailable ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Performance over time</Text>
-              <Text style={styles.body}>Verified REAL valuation history is not connected to this screen. Period returns, drawdown, benchmark comparisons, milestones and historical health cannot yet be assessed.</Text>
-              <Text style={styles.body}>Current unrealized performance remains available above. No missing history is reconstructed or counted as zero.</Text>
-            </View>
+            <RecordedValuationHistory history={valuationHistory} />
           ) : (
           <>
           <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow]}>
@@ -2708,6 +2753,44 @@ function AnalyticsMetric({
   );
 }
 
+
+// Main-page prospective observations; no sequential detail navigation.
+function RecordedValuationHistory({history}) {
+  const latest=history?.observations?.[0];
+  const plot=latest ? buildRecordedValuationPlot(history.observations) : null;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Recorded portfolio value</Text>
+      {history?.status === "LOADING" ? <Text style={styles.body}>Checking verified valuation observations…</Text> :
+        history?.status === "HELD" ? <Text style={styles.body}>Verified REAL valuation history is not connected to this screen yet.</Text> :
+        history?.status === "UNAVAILABLE" ? <Text style={styles.body}>Recorded valuation history is currently unavailable. Your verified current figures above remain available.</Text> :
+        history?.status === "EMPTY" ? <Text style={styles.body}>No verified daily observations yet. GateCEP records only complete, same-day evidence; missing dates are not filled in.</Text> :
+        latest ? (
+          <>
+            <Text style={styles.body}>{history.observations.length}{history.hasMore ? "+" : ""} recorded observations · latest market date {latest.marketDate}</Text>
+            <View style={{flexDirection:"row",flexWrap:"wrap",gap:10,marginTop:10}}>
+              <SummaryItem label="Latest recorded net worth" value={`KES ${recordedMoney(latest.netWorth)}`} cyan />
+              <SummaryItem label="Recorded holdings" value={`KES ${recordedMoney(latest.holdingsValue)}`} />
+              <SummaryItem label="Recorded cash" value={`KES ${recordedMoney(latest.availableCash)}`} />
+            </View>
+            {plot ? (
+              <View>
+                <Text style={styles.body}>Last {plot.count} recorded observations · KES {recordedMoney(plot.low)} to {recordedMoney(plot.high)}</Text>
+                <Svg width="100%" height={116} viewBox="0 0 320 116" accessibilityLabel="Recorded net worth observations, with missing dates left blank">
+                  <Line x1={12} y1={100} x2={308} y2={100} stroke="#334155" strokeWidth={1} />
+                  {plot.points.map(point => <Circle key={point.date} cx={point.x} cy={point.y} r={3.5} fill="#67e8f9" />)}
+                </Svg>
+                <View style={{flexDirection:"row",justifyContent:"space-between",flexWrap:"wrap"}}>
+                  <Text style={styles.body}>{plot.startDate}</Text><Text style={styles.body}>{plot.endDate}</Text>
+                </View>
+              </View>
+            ) : <Text style={styles.body}>A timeline becomes available after a second recorded market date.</Text>}
+          </>
+        ) : <Text style={styles.body}>Recorded valuation evidence is unavailable.</Text>}
+      <Text style={styles.body}>Recorded net worth is not investment return. Cash flows, period returns, drawdown, risk ratios, benchmarks and historical health remain unavailable until their own evidence is connected.</Text>
+    </View>
+  );
+}
 
 function SummaryItem({ label, value, cyan, green, positive }) {
   const { width } = useWindowDimensions();

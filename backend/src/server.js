@@ -39,6 +39,7 @@ import portfolioRoutes from "./modules/portfolio/portfolio.routes.js";
 import cashRoutes from "./modules/cash/cash.routes.js";
 import brokerLinksRoutes from "./modules/broker-links/brokerLinks.routes.js";
 import performanceRoutes from "./modules/performance/performance.routes.js";
+import { createRealValuationHistoryWorker, createRealValuationHistoryReadHandler } from "./modules/portfolio-history/realValuationHistory.mjs";
 import coachRoutes from "./modules/coach/coach.routes.js";
 import eventsRouter from "./modules/events/events.routes.js";
 import notificationsRouter from "./modules/notifications/notifications.routes.js";
@@ -134,6 +135,14 @@ function deployedRealUatAuthorized() {
     projectId === env.GATECEP_UAT_PROJECT_ID &&
     environmentId === env.GATECEP_UAT_ENVIRONMENT_ID
   );
+}
+
+// Independent opt-in for prospective observations and their protected read.
+// No new privilege is granted by the flag; existing REAL authorization applies.
+function deployedHistoricalEvidenceAuthorized() {
+  return process.env.REAL_HISTORICAL_EVIDENCE_ENABLED === "true" &&
+    process.env.REAL_ACCESS_ENABLED === "true" &&
+    deployedRealUatAuthorized();
 }
 
 function realUatActivationAuthorized() {
@@ -233,6 +242,7 @@ createRealMfaMountHold().install(app);
 // Existing HOLD middleware remains unchanged.
 
 app.use((req, res, next) => {
+  if (req.path === "/portfolio-performance/valuations") res.set("Cache-Control", "no-store");
   const classification =
     classifyRealRequestPath(req.path);
 
@@ -364,8 +374,13 @@ app.use((req, res, next) => {
     deployedRealUatAuthorized() &&
     req.method === "POST" && req.path === "/coach/ask";
 
+  const deployedRealValuationReadAllowed =
+    deployedHistoricalEvidenceAuthorized() &&
+    req.method === "GET" && req.path === "/portfolio-performance/valuations";
+
   const allowed =
     deployedRealCoachAskAllowed ||
+    deployedRealValuationReadAllowed ||
     dashboardReadAllowed ||
     deployedUploadAllowed ||
     localBrokerHistoryReadAllowed ||
@@ -413,6 +428,10 @@ app.use((req, res, next) => {
 app.use("/user-portfolio", portfolioRoutes);
 app.use("/user-cash", cashRoutes);
 app.use("/user-brokers", brokerLinksRoutes);
+// The global REAL boundary above authenticates both the bearer and real grant.
+app.get("/portfolio-performance/valuations", createRealValuationHistoryReadHandler({
+  pool, enabled: deployedHistoricalEvidenceAuthorized
+}));
 app.use("/portfolio-performance", performanceRoutes);
 app.use("/coach", coachRoutes);
 app.use("/events", eventsRouter);
@@ -594,7 +613,14 @@ async function startGatecepServer() {
           });
       }
     } else {
-      const schedulerStatus = startMarketCacheScheduler();
+      const afterMarketCycle = deployedHistoricalEvidenceAuthorized()
+        ? createRealValuationHistoryWorker({
+            pool,
+            enabled: deployedHistoricalEvidenceAuthorized,
+            log: summary => console.log("REAL historical valuation cycle:", JSON.stringify(summary))
+          })
+        : null;
+      const schedulerStatus = startMarketCacheScheduler({ afterMarketCycle });
       console.log(
         `Market cache scheduler: running=${schedulerStatus.running}, interval=${schedulerStatus.intervalMs}ms`
       );

@@ -17,8 +17,11 @@ import {
 
 import {
   readRealGrant,
-  clearRealGrant
+  clearRealGrant,
+  getRealGrantExpiry
 } from "../../auth/realGrantSession.uat01j3";
+import { readProductMode } from "../../auth/realProductModeSession.uat01k1";
+import { validateRealValuationHistory } from "../../performance/realValuationHistoryService";
 
 export class RealReadAuthorizationError extends Error {
   constructor(
@@ -82,8 +85,16 @@ async function readJson(response) {
   }
 }
 
-async function realGet(path) {
+async function realGet(path, historyIdentity = null) {
   const identity = await requireRealHeaders();
+
+  // The history request additionally binds the product selection and expiry.
+  if (historyIdentity && (
+    identity.accessToken !== historyIdentity.token ||
+    identity.realGrant !== historyIdentity.grant ||
+    readProductMode(identity.accessToken) !== "REAL" ||
+    getRealGrantExpiry(identity.accessToken) !== historyIdentity.expiry
+  )) throw new RealReadAuthorizationError();
 
   // Recheck the grant immediately before dispatch.
   if (
@@ -123,6 +134,7 @@ async function realGet(path) {
 
     if (
       currentAccessToken === identity.accessToken &&
+      (!historyIdentity || readProductMode(currentAccessToken) === "REAL") &&
       readRealGrant(currentAccessToken) ===
         identity.realGrant
     ) {
@@ -139,6 +151,12 @@ async function realGet(path) {
   }
 
   if (!response.ok || data?.ok !== true) {
+    if (historyIdentity && response.status === 503 &&
+        ["REAL_VALUATION_HISTORY_HELD", "REAL_LOCAL_UAT_ROUTE_HELD"].includes(data?.code)) {
+      const held = new Error("REAL_VALUATION_HISTORY_HELD");
+      held.code = "REAL_VALUATION_HISTORY_HELD";
+      throw held;
+    }
     throw new Error(
       data?.error ||
         "Unable to retrieve REAL portfolio data."
@@ -153,7 +171,11 @@ async function realGet(path) {
   if (
     currentAccessToken !== identity.accessToken ||
     readRealGrant(currentAccessToken) !==
-      identity.realGrant
+      identity.realGrant ||
+    (historyIdentity && (
+      readProductMode(currentAccessToken) !== "REAL" ||
+      getRealGrantExpiry(currentAccessToken) !== historyIdentity.expiry
+    ))
   ) {
     throw new RealReadAuthorizationError(
       "REAL session changed during the request."
@@ -201,4 +223,14 @@ export async function getRealPortfolioAccounts() {
 
 export async function getRealCash() {
   return realGet("/user-cash");
+}
+
+// Exact protected server route. No user, account, or historical-date argument.
+export async function getRealValuationHistory() {
+  const token = await getStoredAccessToken();
+  if (readProductMode(token) !== "REAL") throw new RealReadAuthorizationError();
+  const grant = readRealGrant(token), expiry = getRealGrantExpiry(token);
+  if (!grant || !Number.isFinite(expiry) || expiry <= Date.now()) throw new RealReadAuthorizationError();
+  const result = await realGet("/portfolio-performance/valuations", { token, grant, expiry });
+  return validateRealValuationHistory(result);
 }
