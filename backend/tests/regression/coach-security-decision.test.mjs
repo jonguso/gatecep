@@ -17,7 +17,7 @@ function fixture(){
   priceLevels:{currentPrice:100,strongBuyBelow:105,buyUnder:115,fairValue:130,sellOver:150}};
  const dna={authority:"SERVER_REAL_DNA",ownerId:"owner-fixture",productScope:"REAL",realDNAStatus:"READY",investorDNA:{riskProfile:"BALANCED"}};
  const config={productMode:"REAL",profileCode:"BALANCED",limits:listRiskProfiles().find(p=>p.code==="BALANCED").limits};
- return {intent:{...intent,shares:5},wealth,dna,config,prepared,report,quotes:{status:"EOD",source:"VERIFIED",marketDate:"2026-12-22"},ownerId:"owner-fixture"};
+ return {intent:{...intent,shares:5},wealth,dna,config,prepared,report,quotes:{valuationEligible:true,status:"EOD",source:"VERIFIED",marketDate:"2026-12-22",quotes:[{symbol:"SCOM",price:100,quotedAt:prepared.quote.quotedAt}]},now:Date.parse("2026-12-22T15:00:00Z"),ownerId:"owner-fixture"};
 }
 test("single ticker grammar, canonical alias, explicit quantities and costs; generic conversation stays unchanged",()=>{
  assert.deepEqual(parseSecurityDecisionQuestion("Should I buy SCOM?"),{symbol:"SCOM",action:"BUY",shares:null,budget:null});
@@ -100,7 +100,7 @@ test("missing published filing is an explicit unrated result; changed portfolio 
   buildResearchReadyFundamentals:()=>{throw Error("unexpected normalize");},buildStockResearchReport:()=>{throw Error("unexpected research");}
  };
  const result=await runCoachSecurityDecision({intent:f.intent,accessToken:admission.token},deps);
- assert.equal(result.result.recommendation,"NOT RATED");assert.equal(result.result.confidence,null);
+ assert.equal(result.result.recommendation,"NOT RATED");assert.equal(result.result.confidence,null);assert.equal(result.result.context.quantity,5);assert.match(result.result.answer,/No approved fundamental publication/);
  calls=0;changed=true;
  await assert.rejects(runCoachSecurityDecision({intent:f.intent,accessToken:admission.token},deps),/evidence changed/);
  changed=false;calls=0;deps.loadPublishedFundamental=async()=>{revoked=true;return null;};
@@ -123,4 +123,46 @@ test("authorized runtime joins the exact publication gate to a size-specific rat
  };
  const r=await runCoachSecurityDecision({intent:f.intent,accessToken:admission.token},deps);
  assert.equal(r.result.recommendation,"STRONG BUY");assert.equal(r.result.context.quantity,5);assert.equal(r.result.researchConfidence,85);
+});
+
+test("unrated security still calculates budget and concentration from the canonical quote",()=>{
+ const f=fixture(); f.prepared={valid:false,reason:"PUBLICATION_NOT_FOUND"}; f.report=null; f.researchStatus="PUBLICATION_NOT_FOUND";
+ f.intent={...intent,shares:null,budget:300};
+ const r=buildSecurityDecision(f);
+ assert.equal(r.recommendation,"NOT RATED");assert.equal(r.confidence,null);
+ assert.equal(r.context.quantity,2);assert.equal(r.context.modeledCost,206);assert.match(r.answer,/2 whole shares/);
+ assert.ok(r.context.after.security>r.context.current.security);
+ f.intent.budget=null;assert.equal(buildSecurityDecision(f).context.illustrative,true);
+ f.intent.budget=50;assert.match(buildSecurityDecision(f).answer,/does not cover a whole share/);
+ f.intent.budget=300;f.config.limits.maximumSingleHoldingPercentage=10;
+ const over=buildSecurityDecision(f);assert.equal(over.context.concentrationLimitExceeded,true);assert.equal(over.recommendation,"NOT RATED");
+});
+test("unrated simulation rejects stale, synthetic, duplicate, and unavailable quotes",()=>{
+ for(const change of [f=>f.quotes.valuationEligible=false,f=>f.quotes.source="demo",f=>f.quotes.marketDate="2026-12-01",f=>f.quotes.quotes.push({...f.quotes.quotes[0]}),f=>f.quotes.quotes=[]]){
+  const f=fixture();f.prepared=null;f.report=null;change(f);const r=buildSecurityDecision(f);assert.equal(r.recommendation,"NOT RATED");assert.equal(r.context.after,undefined);assert.match(r.answer,/verified recent NSE price/);
+ }
+});
+test("top web G uses the existing floating activation bridge and shared route exclusions",()=>{
+ const root=new URL("../../../",import.meta.url);
+ const nav=readFileSync(new URL("mobile/src/components/web/WebTopNavigation.js",root),"utf8");
+ const floating=readFileSync(new URL("mobile/src/components/coach/FloatingCoachG.js",root),"utf8");
+ assert.match(nav,/requestFloatingCoachGOpen\(\{ source: "WEB_TOP_NAVIGATION" \}\)/);
+ assert.doesNotMatch(nav,/router.push\("\/(?:\(tabs\)\/)?coach"\)/);
+ assert.match(nav,/!shouldHideFloatingCoachG\(pathname\)/);
+ assert.match(floating,/shouldHideFloatingCoachG\(pathname\)/);
+ assert.match(floating,/subscribeFloatingCoachGOpen/);
+});
+
+test("AXYS source-note context does not upgrade unrated decision and preserves projection",async()=>{
+ const f=fixture(),today=new Date().toISOString().slice(0,10),timestamp=new Date().toISOString();
+ const admission={token:"fixture",grant:"fixture-grant",ownerId:f.ownerId};let reads=0,revoked=false;
+ const deps={requireRealAdvisoryContext:async()=>{if(revoked)throw Error("REAL_STEP_UP_REQUIRED");return admission;},
+  loadCanonicalRealWealthMetrics:async()=>({...f.wealth,netWorth:11000}),loadServerRealInvestorContext:async()=>f.dna,readRealRiskConfiguration:async()=>f.config,
+  loadCanonicalNseQuotes:async()=>({valuationEligible:true,status:"EOD",source:"VERIFIED",marketDate:today,quotes:[{symbol:"SCOM",price:100,quotedAt:timestamp}]}),
+  loadPublishedFundamental:async()=>null,buildResearchReadyFundamentals:()=>{throw Error("not allowed");},buildStockResearchReport:()=>{throw Error("not allowed");},
+  loadBoardScreening:async({symbol,accessToken})=>{reads++;assert.equal(accessToken,admission.token);return {symbol,scope:"SCREENING_ONLY",ratingEligible:false,source:"AIB-AXYS",sourceNoteDate:"2026-09-27",metricsAsOf:null,inputDateStatus:"UNVERIFIED_OR_OUTDATED"};}};
+ const {result}=await runCoachSecurityDecision({intent:f.intent,accessToken:admission.token},deps);
+ assert.equal(reads,1);assert.equal(result.recommendation,"NOT RATED");assert.equal(result.researchConfidence,null);assert.equal(result.context.quantity,5);assert.match(result.answer,/AIB-AXYS.*2026-09-27.*not verified/);
+ deps.loadBoardScreening=async()=>{revoked=true;return null;};
+ await assert.rejects(runCoachSecurityDecision({intent:f.intent,accessToken:admission.token},deps),/REAL_STEP_UP_REQUIRED/);
 });

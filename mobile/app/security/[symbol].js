@@ -22,8 +22,10 @@ import MarketDepthModal from "../../src/components/markets/MarketDepthModal";
 import { useAuth } from "../../src/features/auth/hooks/useAuth";
 import { loadPublishedFundamental } from "../../src/features/fundamentals/api/fundamentalReadApi";
 import { buildSecurityEducationModel } from "../../src/services/markets/securityEducationService";
-import { buildWatchlistScores } from "../../src/watchlist/watchlistScoring";
-import { generateWatchlistSignals } from "../../src/utils/watchlistSignals";
+import { loadBoardScreening } from "../../src/features/fundamentals/api/marketBoardScreeningApi";
+import { requestFloatingCoachGOpen } from "../../src/features/trading/floatingCoachGActivationService";
+import { canonicalSecuritySymbol } from "../../src/features/trading/securityIdentityService";
+import { findCurrentNseSecurity } from "../../src/utils/nseSecurityMaster";
 
 export default function SecurityDetail() {
   const { symbol } = useLocalSearchParams();
@@ -36,29 +38,49 @@ export default function SecurityDetail() {
 
   const { rows, connected, loading, lastUpdated, reload } = useMarketData();
 
-  const [fundamentals, setFundamentals] = useState(null);
+  const [research, setResearch] = useState(null);
+  const researchSymbol = findCurrentNseSecurity(canonicalSecuritySymbol(targetSymbol))?.symbol ?? null;
+  // A response from an earlier route or session must never be presented here.
+  const currentResearch = research?.accessToken === accessToken && research?.symbol === researchSymbol ? research : null;
+  const fundamentals = currentResearch?.publication ?? null;
+  const screening = currentResearch?.screening ?? null;
   const [realHoldings, setRealHoldings] = useState([]);
   const [marketDepthOpen, setMarketDepthOpen] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
-      loadPublishedFundamental({
-        accessToken,
-        symbol: targetSymbol
-      })
-        .then(setFundamentals)
-        .catch(() => setFundamentals(null));
-
+      let active = true;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      setResearch(null);
+      setRealHoldings([]);
+      if (accessToken && researchSymbol) {
+        Promise.allSettled([
+          loadPublishedFundamental({ accessToken, symbol: researchSymbol, signal: controller.signal }),
+          loadBoardScreening({ accessToken, symbol: researchSymbol, signal: controller.signal })
+        ]).then(([publication, board]) => {
+          clearTimeout(timer);
+          if (!active) return;
+          // Authentication failures are not evidence that a publication is absent.
+          if ([publication, board].some(item => item.status === "rejected" && [401, 403].includes(item.reason?.status))) {
+            setResearch({ accessToken, symbol: researchSymbol, publicationStatus: "UNAVAILABLE", publication: null, screening: null });
+            return;
+          }
+          const published = publication.status === "fulfilled" ? publication.value : null;
+          setResearch({
+            accessToken, symbol: researchSymbol, publication: published,
+            publicationStatus: publication.status !== "fulfilled" ? "UNAVAILABLE" : published ? "PUBLISHED" : "NOT_PUBLISHED",
+            screening: board.status === "fulfilled" ? board.value : null
+          });
+        });
+      }
       loadUnifiedPortfolioRuntime({ broker: "ALL" })
         .then((runtime) => {
-          setRealHoldings(
-            Array.isArray(runtime?.holdings)
-              ? runtime.holdings
-              : []
-          );
+          if (active) setRealHoldings(Array.isArray(runtime?.holdings) ? runtime.holdings : []);
         })
-        .catch(() => setRealHoldings([]));
-    }, [accessToken, targetSymbol])
+        .catch(() => { if (active) setRealHoldings([]); });
+      return () => { active = false; clearTimeout(timer); controller.abort(); };
+    }, [accessToken, targetSymbol, researchSymbol])
   );
 
   const security = useMemo(() => {
@@ -79,27 +101,6 @@ export default function SecurityDetail() {
     security?.changePct !== undefined &&
     security?.changePct !== "" &&
     Number.isFinite(Number(security.changePct));
-
-  const scored = useMemo(() => {
-    if (!security || !hasVerifiedPrice) return null;
-
-    const generated = generateWatchlistSignals([
-      {
-        ...security,
-        currentPrice: verifiedPrice,
-        changePct: hasVerifiedChange
-          ? Number(security.changePct)
-          : null
-      }
-    ]);
-
-    return buildWatchlistScores(generated)[0] || null;
-  }, [
-    security,
-    hasVerifiedPrice,
-    verifiedPrice,
-    hasVerifiedChange
-  ]);
 
   const realHolding = useMemo(() => {
     return (
@@ -286,35 +287,47 @@ export default function SecurityDetail() {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Coach G Rating</Text>
-
-        {hasVerifiedPrice && scored ? (
+        <Text style={styles.cardTitle}>Security Research</Text>
+        <Text style={styles.body}>
+          {currentResearch?.publicationStatus === "PUBLISHED"
+            ? "Published company fundamentals available. Coach G reviews their evidence before assigning a rating."
+            : currentResearch?.publicationStatus === "NOT_PUBLISHED"
+              ? "No approved company financial publication is available."
+              : currentResearch?.publicationStatus === "UNAVAILABLE"
+                ? "Published company financial evidence could not be loaded."
+                : "Checking published company financial evidence…"}
+        </Text>
+        {screening ? (
           <>
-            <View style={styles.ratingRow}>
-              <View>
-                <Text style={styles.ratingAction}>
-                  {scored.action || "WATCH"}
-                </Text>
-                <Text style={styles.body}>
-                  Confidence: {scored.confidence || 0}%
-                </Text>
-              </View>
-
-              <Text style={styles.confidence}>
-                {scored.confidence || 0}/100
-              </Text>
-            </View>
-
-            <Text style={styles.body}>
-              {scored.reason || "Coach G is monitoring this security."}
+            <Text style={styles.positionEvidence}>
+              {screening.source === "AIB-AXYS" ? "AIB-AXYS broker research" : "NSE board screening"}
+              {screening.sourceNoteDate ? ` • Source note ${screening.sourceNoteDate}` : ""}
+            </Text>
+            <MetricLine label="Reported EPS (KES)" value={screeningMetric(screening.metrics.earningsPerShare)} />
+            <MetricLine label="Reported DPS (KES)" value={screeningMetric(screening.metrics.dividendPerShare)} />
+            <MetricLine label="Reported book value (KES)" value={screeningMetric(screening.metrics.bookValuePerShare)} />
+            <MetricLine label="Screening P/E" value={screeningMetric(screening.metrics.reportedPE, "×")} />
+            <MetricLine label="Screening P/B" value={screeningMetric(screening.metrics.reportedPB, "×")} />
+            <MetricLine label="Reported dividend yield" value={screeningMetric(screening.metrics.reportedDividendYield, "%")} />
+            <Text style={styles.muted}>
+              {screening.inputDateStatus === "DATED"
+                ? `Input date: ${screening.metricsAsOf}. Financial reporting period not verified.`
+                : "Financial input dates or reporting period not verified."}
+              {" "}Screening metrics are not an approved filing or a Coach G rating.
             </Text>
           </>
-        ) : (
-          <Text style={styles.body}>
-            Current verified price evidence is unavailable. Coach G is not
-            assigning a price-action rating.
-          </Text>
-        )}
+        ) : null}
+        <Pressable
+          disabled={!accessToken || !researchSymbol}
+          style={styles.secondary}
+          onPress={() => requestFloatingCoachGOpen({
+            source: "SECURITY_ANALYSIS",
+            question: `Should I buy ${researchSymbol}?`
+          })}
+        >
+          <Text style={styles.secondaryText}>Ask Coach G about {researchSymbol || targetSymbol}</Text>
+        </Pressable>
+        <Text style={styles.muted}>Uses the same Coach G decision engine as the floating assistant, with your REAL portfolio and Investor DNA when authorized.</Text>
       </View>
 
       <Pressable
@@ -455,6 +468,10 @@ function MetricLine({ label, value }) {
   );
 }
 
+function screeningMetric(value, suffix = "") {
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}${suffix}` : "N/A";
+}
+
 function money(value) {
   return Number(value || 0).toLocaleString(undefined, {
     minimumFractionDigits: 2,
@@ -465,18 +482,6 @@ function money(value) {
 function number(value) {
   return Number(value || 0).toLocaleString();
 }
-
-function hasMarketMetric(value) {
-  return (
-    value !== null &&
-    value !== undefined &&
-    value !== "" &&
-    Number.isFinite(Number(value))
-  );
-}
-
-
-
 
 
 const styles = StyleSheet.create({
@@ -646,21 +651,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "900",
     marginBottom: 12
-  },
-  ratingRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center"
-  },
-  ratingAction: {
-    color: "#fbbf24",
-    fontSize: 24,
-    fontWeight: "900"
-  },
-  confidence: {
-    color: "white",
-    fontWeight: "900",
-    fontSize: 22
   },
   body: {
     color: "#cbd5e1",

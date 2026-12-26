@@ -8,7 +8,30 @@ import {
   findFundamentalRecordBySymbol
 } from "./fundamentalPersistence.repository.js";
 
+import { readNseMarketBoardScreeningEvidence } from "./nseMarketBoardScreeningEvidence.mjs";
+import { boardCanonicalSymbol } from "../market-cache/nseMarketBoardFeed.mjs";
+
 const router = express.Router();
+
+// Separate authenticated public-data screening endpoint. Never replaces or
+// modifies the approved publication returned by GET /:symbol.
+router.get("/screening/:symbol", (req,res,next)=>{
+  res.set("Cache-Control","no-store");
+  next();
+}, authRequired, async (req,res)=>{
+  const symbol=boardCanonicalSymbol(String(req.params?.symbol??"").trim().toUpperCase());
+  if(!symbol)return res.status(400).json({ok:false,code:"BOARD_SYMBOL_UNKNOWN"});
+  try{
+    const board=await readNseMarketBoardScreeningEvidence();
+    if(board.status!=="SCREENING_ONLY")return res.status(503).json({ok:false,code:"BOARD_SCREENING_UNAVAILABLE"});
+    const row=board.rows.find(item=>item.symbol===symbol);
+    if(!row)return res.status(404).json({ok:false,code:"BOARD_SCREENING_NOT_FOUND"});
+    return res.json({ok:true,status:"SCREENING_ONLY",symbol,snapshotFetchedAt:board.snapshotFetchedAt,screening:row,safeguards:board.safeguards});
+  }catch{
+    return res.status(503).json({ok:false,code:"BOARD_SCREENING_UNAVAILABLE"});
+  }
+});
+
 
 function normalizeSymbol(value) {
   return String(value ?? "")

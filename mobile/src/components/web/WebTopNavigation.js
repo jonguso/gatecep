@@ -13,6 +13,7 @@ import { useAuth } from "../../features/auth/hooks/useAuth";
 import { getStoredAccessToken } from "../../features/auth/storage/authStorage";
 import { readRealGrant, clearRealGrant } from "../../features/auth/realGrantSession.uat01j3";
 import { readProductMode, selectProductMode } from "../../features/auth/realProductModeSession.uat01k1";
+import { requestFloatingCoachGOpen } from "../../features/trading/floatingCoachGActivationService";
 
 export const WEB_SHELL_MIN_WIDTH = 1100;
 
@@ -27,6 +28,12 @@ const PRIMARY_NAV = [
 ];
 
 const HIDDEN_PATHS = new Set(["/", "/login", "/register"]);
+// Keep the same existing route exclusions for both launcher surfaces.
+const FLOATING_COACH_HIDDEN_PATHS = new Set(["/", "/login", "/register", "/menu", "/trade", "/first-trade", "/portfolio-simulator", "/practice-decision", "/demo", "/coach", "/coach-insights"]);
+export function shouldHideFloatingCoachG(pathname) {
+  const path = String(pathname || "");
+  return FLOATING_COACH_HIDDEN_PATHS.has(path) || path.startsWith("/onboarding");
+}
 
 function isActive(pathname, item) {
   const path = String(pathname || "");
@@ -204,17 +211,17 @@ export default function WebTopNavigation() {
             <Text style={styles.moreText}>More</Text>
           </Pressable>
 
-          <Pressable
+          {!shouldHideFloatingCoachG(pathname) ? <Pressable
             accessibilityRole="button"
             accessibilityLabel="Open Coach G"
-            onPress={() => router.push("/(tabs)/coach")}
+            onPress={() => requestFloatingCoachGOpen({ source: "WEB_TOP_NAVIGATION" })}
             style={({ pressed }) => [
               styles.coachButton,
               pressed && styles.buttonPressed
             ]}
           >
             <Text style={styles.coachText}>G</Text>
-          </Pressable>
+          </Pressable> : null}
         </View>
       </View>
     </View>

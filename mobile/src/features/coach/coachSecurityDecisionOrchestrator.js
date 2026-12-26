@@ -2,30 +2,13 @@
 import {preparePublishedRecoveryResearch,recoveryPortfolioIdentity} from "../wealth-journey/goalRecoveryMarketEvidenceService.js";
 import {findCurrentNseSecurity} from "../../utils/nseSecurityMaster.js";
 import {canonicalSecuritySymbol} from "../trading/securityIdentityService.js";
-import {buildSecurityDecision} from "./coachSecurityDecisionService.js";
+import {buildSecurityDecision,eligibleSecurityDecisionQuotes} from "./coachSecurityDecisionService.js";
 
 const identity=v=>findCurrentNseSecurity(canonicalSecuritySymbol(String(v??"").toUpperCase().replace(/\.NR$/,"")));
-const day=86400000;
-function candidates(quotes,security,now){
-  if(quotes?.valuationEligible!==true||!["EOD","STALE"].includes(quotes.status)||quotes.error||!Array.isArray(quotes.quotes))return [];
-  const date=Date.parse(quotes.marketDate);
-  if(!Number.isFinite(date)||date>now||now-date>7*day)return [];
-  const grouped=new Map(),duplicates=new Set();
-  for(const q of quotes.quotes){
-    const s=identity(q?.symbol);
-    if(!s||s.sector!==security.sector)continue;
-    if(grouped.has(s.symbol))duplicates.add(s.symbol);
-    grouped.set(s.symbol,{security:s,quote:q});
-  }
-  return [...grouped.values()].filter(({security:s,quote:q})=>{
-    const t=Date.parse(q.quotedAt);
-    return !duplicates.has(s.symbol)&&Number(q.price)>0&&Number.isFinite(Number(q.price))&&Number.isFinite(t)&&t<=now+300000&&t>=date-day;
-  }).sort((a,b)=>a.security.symbol.localeCompare(b.security.symbol));
-}
 
 export async function runCoachSecurityDecision({intent,accessToken},deps){
   const {requireRealAdvisoryContext,loadCanonicalRealWealthMetrics,loadCanonicalNseQuotes,loadServerRealInvestorContext,
-    readRealRiskConfiguration,loadPublishedFundamental,buildResearchReadyFundamentals,buildStockResearchReport}=deps;
+    readRealRiskConfiguration,loadPublishedFundamental,loadBoardScreening,buildResearchReadyFundamentals,buildStockResearchReport}=deps;
   const admission=await requireRealAdvisoryContext();
   if(admission.token!==accessToken)throw Error("REAL_STEP_UP_REQUIRED");
   const assertCurrent=()=>requireRealAdvisoryContext(admission);
@@ -35,7 +18,7 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
   await assertCurrent();
   const snapshotIdentity=recoveryPortfolioIdentity(wealth);
   const now=Date.now();
-  const eligible=candidates(quotes,security,now);
+  const eligible=eligibleSecurityDecisionQuotes(quotes,security,now);
   const target=eligible.find(x=>x.security.symbol===security.symbol);
   async function readOne(candidate){
     await assertCurrent();
@@ -44,6 +27,7 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
     try{published=await loadPublishedFundamental({accessToken:admission.token,symbol:candidate.security.symbol,signal:controller.signal});}
     finally{clearTimeout(timer);}
     await assertCurrent();
+    if(published===null)return {valid:false,reason:"PUBLICATION_NOT_FOUND"};
     return preparePublishedRecoveryResearch({candidate,published,quotes,now,normalizeFundamentals:buildResearchReadyFundamentals});
   }
   let prepared=null,report=null;
@@ -59,6 +43,20 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
       report=buildStockResearchReport({security:prepared.security,securities:[prepared.security,...verified],reportPolicy:{includeRawSources:false}});
     }
   }
+  // Screen-only data can explain why research is unavailable. It cannot change
+  // rating, confidence, pricing, quantities, or the canonical research report.
+  let screening=null;
+  if(!["ETF","REIT"].includes(security.sector)&&!prepared?.valid&&typeof loadBoardScreening==="function"){
+    await assertCurrent();
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+    try{
+      const s=await loadBoardScreening({accessToken:admission.token,symbol:security.symbol,signal:controller.signal});
+      if(s?.symbol===security.symbol&&s.scope==="SCREENING_ONLY"&&s.ratingEligible===false)
+        screening={symbol:s.symbol,source:s.source,sourceNoteDate:s.sourceNoteDate,metricsAsOf:s.metricsAsOf??null,inputDateStatus:s.inputDateStatus};
+    }catch(error){if([401,403].includes(error?.status))throw error;}
+    finally{clearTimeout(timer);}
+    await assertCurrent();
+  }
   // Same owner/grant, unchanged canonical holdings, DNA and risk limits before exposing any result.
   await assertCurrent();
   const [current,dnaNow,configNow]=await Promise.all([loadCanonicalRealWealthMetrics(),loadServerRealInvestorContext(),readRealRiskConfiguration()]);
@@ -67,7 +65,10 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
      JSON.stringify(dna.investorDNA)!==JSON.stringify(dnaNow.investorDNA)||
      config.profileCode!==configNow.profileCode||JSON.stringify(config.limits)!==JSON.stringify(configNow.limits))
     throw Error("REAL portfolio or investor risk evidence changed. Please ask again.");
-  const result=buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId:admission.ownerId});
+  const result=buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId:admission.ownerId,now,researchStatus:prepared?.reason??null});
   await assertCurrent();
+  if(screening&&result.recommendation==="NOT RATED"){
+    result.answer+=" "+(screening.source==="AIB-AXYS"?"AIB-AXYS screening data"+(screening.sourceNoteDate?" (source note "+screening.sourceNoteDate+")":""):"NSE board screening data")+" is available, but "+(screening.inputDateStatus==="DATED"?"the financial reporting period is not verified.":"the financial input dates or reporting period are not verified.");
+  }
   return {result,admission};
 }

@@ -9,7 +9,29 @@ import { listRiskProfiles } from "../risk/riskProfiles.js";
 const text = v => String(v ?? "").trim();
 const num = v => ["number","string"].includes(typeof v) && text(v) !== "" && Number.isFinite(Number(v)) ? Number(v) : null;
 const positive = v => num(v) !== null && num(v) > 0;
-const securityFor = v => findCurrentNseSecurity(canonicalSecuritySymbol(text(v).toUpperCase()));
+const securityFor = v => findCurrentNseSecurity(canonicalSecuritySymbol(text(v).toUpperCase().replace(/\.NR$/,"")));
+const day=86400000;
+// The same canonical EOD quote determines research and the hypothetical portfolio projection.
+// A board screening snapshot can never enter this path as a replacement quote.
+export function eligibleSecurityDecisionQuotes(quotes,security,now=Date.now()) {
+  if(quotes?.valuationEligible!==true||!["EOD","STALE"].includes(quotes.status)||quotes.error||
+    !text(quotes.source)||/(demo|mock|fake|fallback|simulat|generated|synthetic|seed)/i.test(quotes.source)||
+    !Array.isArray(quotes.quotes)||!security||!Number.isFinite(now))return [];
+  const date=Date.parse(quotes.marketDate);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(text(quotes.marketDate))||!Number.isFinite(date)||
+     new Date(date).toISOString().slice(0,10)!==quotes.marketDate||date>now||now-date>7*day)return [];
+  const grouped=new Map(),duplicates=new Set();
+  for(const q of quotes.quotes){
+    const identity=securityFor(q?.symbol);
+    if(!identity||identity.sector!==security.sector)continue;
+    if(grouped.has(identity.symbol))duplicates.add(identity.symbol);
+    grouped.set(identity.symbol,{security:identity,quote:q});
+  }
+  return [...grouped.values()].filter(({security:identity,quote:q})=>{
+    const t=Date.parse(q.quotedAt);
+    return !duplicates.has(identity.symbol)&&positive(q.price)&&Number.isFinite(t)&&t<=now+300000&&t>=date-day;
+  }).sort((a,b)=>a.security.symbol.localeCompare(b.security.symbol));
+}
 const percent = v => v === null ? "not available" : v.toFixed(2) + "%";
 const money = v => "KES " + v.toFixed(2);
 const limitKeys = ["maximumSingleHoldingPercentage","maximumSectorPercentage","maximumTopThreePercentage"];
@@ -95,31 +117,39 @@ const pct=(a,b)=>b>0?a/b*100:null;
 
 // An aggregate-only scenario uses a clearly labeled 3% assumed cost allowance, not an account-specific fee quote.
 // Never treat aggregate broker cash as executable purchasing power. Account-specific fees/settlement remain in Trade.
-export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId}={}) {
+export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId,now=Date.now(),researchStatus=null}={}) {
   const security=securityFor(intent?.symbol), symbol=security?.symbol;
   if(!security||!["BUY","SELL","REDUCE","HOLD"].includes(intent?.action))return notRated(null,"Specify one NSE security and action.");
   if((intent.shares!==null&&(!Number.isSafeInteger(intent.shares)||intent.shares<=0||intent.shares>1e9))||
      (intent.budget!==null&&(!positive(intent.budget)||intent.budget>1e12))||
      (intent.shares!==null&&intent.budget!==null))return notRated(symbol,"Specify one valid hypothetical share quantity or KES budget.");
-  const market=evaluatePublishedMarketRating({prepared,report,quotes});
-  if(!market||prepared.security.symbol!==symbol)return notRated(symbol,"Verified market or fundamental evidence is insufficient for a rating. Review the security analysis.");
-  const result={...notRated(symbol,""), marketRating:market.rating, researchConfidence:market.confidence};
+  const target=eligibleSecurityDecisionQuotes(quotes,security,now).find(x=>x.security.symbol===symbol);
+  const price=target ? num(target.quote.price) : null;
+  const market=target&&prepared?.security?.symbol===symbol&&num(prepared?.quote?.price)===price&&
+    text(prepared.quote?.quotedAt)===text(target.quote?.quotedAt)
+    ?evaluatePublishedMarketRating({prepared,report,quotes}):null;
+  const ratingReason=market?"":!target?"A verified recent NSE price is unavailable. ":
+    researchStatus==="PUBLICATION_NOT_FOUND"?"No approved fundamental publication is available for "+symbol+". ":
+    "Verified fundamental evidence does not support a security rating. ";
+  const result={...notRated(symbol,""), marketRating:market?.rating??null, researchConfidence:market?.confidence??null};
+  const unavailable=message=>ratingReason+message;
   const rows=canonicalRows(wealth), limits=riskLimits(dna,config,ownerId);
-  if(!rows||!limits)return {...result,answer:"Market research is available, but complete REAL portfolio and confirmed Investor DNA risk evidence is required for a personal rating."};
-  const price=num(prepared.quote.price), total=num(wealth.holdingsValue), cash=num(wealth.availableCash);
+  if(!rows||!limits)return {...result,answer:unavailable("Complete REAL portfolio and confirmed Investor DNA risk evidence is required for a personal assessment.")};
+  const total=num(wealth.holdingsValue), cash=num(wealth.availableCash);
   const owned=rows.find(h=>h.symbol===symbol), heldValue=owned?.marketValue??0;
   const sectorValue=rows.filter(h=>h.sector===security.sector).reduce((s,h)=>s+h.marketValue,0);
   const current={security:pct(heldValue,total),sector:pct(sectorValue,total),topThree:topThree(rows.map(h=>h.marketValue),total)};
   const context= {sector:security.sector,current,limits,riskProfile:dna.investorDNA.riskProfile};
   const line=()=>symbol+" is "+percent(current.security)+" of your investments; "+security.sector+" is "+percent(current.sector)+".";
   const buyAction=intent.action==="BUY", holdAction=intent.action==="HOLD";
-  if(!buyAction&&!owned)return {...result,context,answer:"You do not currently hold "+symbol+". "+line()};
+  if(!buyAction&&!owned)return {...result,context,answer:unavailable("You do not currently hold "+symbol+". "+line())};
   if(holdAction) {
     const exceeds=current.security>limits.maximumSingleHoldingPercentage||current.sector>limits.maximumSectorPercentage||current.topThree>limits.maximumTopThreePercentage;
-    const rating=market.rating==="SELL"||market.rating==="REDUCE"||exceeds?"REDUCE":market.rating==="HOLD"?"HOLD":null;
+    const rating=market?(market.rating==="SELL"||market.rating==="REDUCE"||exceeds?"REDUCE":market.rating==="HOLD"?"HOLD":null):null;
     return {...result,context,recommendation:rating??"NOT RATED",confidence:rating?market.confidence:null,
-      answer:line()+" "+(exceeds?"Current concentration exceeds the DNA or active risk limits.":rating==="REDUCE"?"Review reducing the existing position in light of market research.":rating==="HOLD"?"Market research supports holding within current concentration limits.":"Specify a purchase or sale size to assess the portfolio impact.")};
+      answer:unavailable(line()+" "+(exceeds?"Current concentration exceeds the DNA or active risk limits.":rating==="REDUCE"?"Review reducing the existing position in light of market research.":rating==="HOLD"?"Market research supports holding within current concentration limits.":"Specify a purchase or sale size to assess the portfolio impact."))};
   }
+  if(price===null)return {...result,context,answer:unavailable(line()+" Purchase or sale quantities cannot be calculated without a verified price.")};
   // A single ticker request without size gets a one-share illustrative change only, never an implied full allocation.
   const illustrative=intent.shares===null&&intent.budget===null;
   // Round purchase allowance upwards, so the budget is never exceeded by rounding.
@@ -128,34 +158,36 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
   let quantity=intent.shares??(grossBudget!==null?Math.floor(grossBudget/(price*(buyAction?1.03:1))):1);
   if(buyAction&&grossBudget!==null&&cost(quantity)>grossBudget)quantity--;
   if(!Number.isSafeInteger(quantity)||quantity<1||quantity>1e9)
-    return {...result,context,answer:"The specified budget does not cover a whole share with the assumed purchase charges. "+line()};
-  if(buyAction&&cost(quantity)>cash)return {...result,context,recommendation:"HOLD",confidence:market.confidence,answer:"Do not add this quantity: modeled cost exceeds aggregate REAL cash. "+line()};
+    return {...result,context,answer:unavailable("The specified budget does not cover a whole share with the assumed purchase charges. "+line())};
+  if(buyAction&&cost(quantity)>cash)return {...result,context:{...context,quantity,modeledCost:cost(quantity)},recommendation:market?"HOLD":"NOT RATED",confidence:market?.confidence??null,answer:unavailable("Modeled cost "+money(cost(quantity))+" for "+quantity+" shares exceeds aggregate REAL cash. "+line())};
   // A sale can only use actually held quantity and must reconcile valuation with the quote.
   if(!buyAction&&(quantity>owned.quantity||Math.abs(owned.marketValue-owned.quantity*price)>=0.01))
-    return {...result,context,answer:"The proposed sale size or current holding valuation cannot be reconciled with the verified quote. "+line()};
+    return {...result,context,answer:unavailable("The proposed sale size or current holding valuation cannot be reconciled with the verified quote. "+line())};
   // Also refuse to mix a different price for a held security in a BUY what-if.
   if(buyAction&&owned&&Math.abs(owned.marketValue-owned.quantity*price)>=0.01)
-    return {...result,context,answer:"Current holding valuation does not match the verified quote. "+line()};
+    return {...result,context,answer:unavailable("Current holding valuation does not match the verified quote. "+line())};
   const gross=quantity*price, delta=buyAction?gross:-gross, afterTotal=total+delta;
-  if(afterTotal<=0)return {...result,context,answer:"The scenario would leave no invested holdings. Review your goal and liquidity separately."};
+  if(afterTotal<=0)return {...result,context,answer:unavailable("The scenario would leave no invested holdings. Review your goal and liquidity separately.")};
   // Reuse existing sector accommodation/reduction on validated, consolidated inputs.
   const impact=buyAction?calculateSectorAccommodation({holdings:rows,proposedSector:security.sector,proposedAmount:gross,sectorLimitPercent:limits.maximumSectorPercentage}):
     calculateSectorReduction({holdings:rows,proposedSector:security.sector,proposedSymbol:symbol,proposedAmount:gross});
   const values=rows.filter(h=>h.symbol!==symbol).map(h=>h.marketValue).concat(heldValue+delta);
   const after={security:pct(heldValue+delta,afterTotal),sector:pct(sectorValue+delta,afterTotal),topThree:topThree(values,afterTotal)};
-  if(Math.abs(after.sector-impact.projectedSectorWeight)>0.011)return {...result,context,answer:"Portfolio projection did not reconcile."};
+  if(Math.abs(after.sector-impact.projectedSectorWeight)>0.011)return {...result,context,answer:unavailable("Portfolio projection did not reconcile.")};
   const violates=after.security>limits.maximumSingleHoldingPercentage||after.sector>limits.maximumSectorPercentage||after.topThree>limits.maximumTopThreePercentage;
   let recommendation="NOT RATED";
   let reason="The requested action is not supported by the available market and concentration evidence.";
-  if(buyAction){
+  if(!market){
+    reason=ratingReason+(violates?"This hypothetical size exceeds a concentration limit. ":"This hypothetical size is within the checked concentration limits. ")+"No buy/sell recommendation is supported by the available research.";
+  }else if(buyAction){
     if(violates||["HOLD","REDUCE","SELL"].includes(market.rating)){recommendation="HOLD";reason=violates?"Do not add this size: projected concentration exceeds a risk limit.":"Market research does not support adding at this price.";}
     else if(!illustrative&&["STRONG BUY","BUY"].includes(market.rating)){recommendation=market.rating;reason="Market research supports adding and this hypothetical size is within the checked concentration limits, subject to account cash, actual fees and your goal needs.";}
     else if(illustrative)reason="Specify a budget in KES or number of shares for a size-specific recommendation.";
   }else if(!illustrative&&["REDUCE","SELL"].includes(market.rating)&&after.security<current.security&&after.sector<=current.sector&&after.topThree<=current.topThree+1e-8){
     recommendation=market.rating;reason="Market research supports reducing exposure; modeled security and sector weights decrease.";
   }else if(["STRONG BUY","BUY","HOLD"].includes(market.rating)&&!violates){recommendation="HOLD";reason="Market research does not support selling on its own; consider your liquidity and goal needs.";}
-  return {...result,context:{...context,after,quantity,illustrative},recommendation,
-    confidence:recommendation==="NOT RATED"?null:market.confidence,
-    answer:reason+" "+(illustrative?"One-share illustration: ":"")+symbol+" "+percent(current.security)+" → "+percent(after.security)+"; "+security.sector+" "+percent(current.sector)+" → "+percent(after.sector)+"; top three "+percent(current.topThree)+" → "+percent(after.topThree)+". "+(buyAction?"Modeled cost "+money(cost(quantity))+" including a 3% assumed charge allowance; not a verified broker fee or executable account budget.":"Sale value "+money(gross)+" before broker charges; no sale is executed."),
-    evidence:["Published filing period "+prepared.publication.periodEnd,"NSE quote "+quotes.marketDate, "Concentration limits: "+dna.investorDNA.riskProfile+" DNA and active REAL risk policy. Confidence measures market research evidence, not probability of gain or complete financial suitability."]};
+  return {...result,context:{...context,after,quantity,illustrative,modeledCost:buyAction?cost(quantity):null,concentrationLimitExceeded:violates},recommendation,
+    confidence:recommendation==="NOT RATED"?null:market?.confidence??null,
+    answer:reason+" "+(illustrative?"One-share illustration: ":quantity+" whole shares: ")+symbol+" "+percent(current.security)+" → "+percent(after.security)+"; "+security.sector+" "+percent(current.sector)+" → "+percent(after.sector)+"; top three "+percent(current.topThree)+" → "+percent(after.topThree)+". "+(buyAction?"Modeled cost "+money(cost(quantity))+" including a 3% assumed charge allowance; not a verified broker fee or executable account budget.":"Sale value "+money(gross)+" before broker charges; no sale is executed."),
+    evidence:[...(market?["Published filing period "+prepared.publication.periodEnd]:[]),"NSE quote "+quotes.marketDate, "Concentration limits: "+dna.investorDNA.riskProfile+" DNA and active REAL risk policy. Confidence measures market research evidence, not probability of gain or complete financial suitability."]};
 }

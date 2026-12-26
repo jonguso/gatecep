@@ -22,14 +22,8 @@ import {
 } from "../../features/trading/coachGDecisionConversationSession";
 
 import { subscribeFloatingCoachGOpen } from "../../features/trading/floatingCoachGActivationService";
-import { WEB_SHELL_MIN_WIDTH } from "../web/WebTopNavigation";
-const HIDDEN_PATHS = new Set(["/", "/login", "/register", "/menu", "/trade", "/first-trade", "/portfolio-simulator", "/practice-decision", "/demo", "/coach", "/coach-insights"]);
+import { WEB_SHELL_MIN_WIDTH, shouldHideFloatingCoachG } from "../web/WebTopNavigation";
 const MAX_RECORDING_SECONDS = 45;
-
-function shouldHide(pathname) {
-  const path = String(pathname || "");
-  return HIDDEN_PATHS.has(path) || path.startsWith("/onboarding");
-}
 
 export default function FloatingCoachG() {
   const pathname = usePathname();
@@ -45,6 +39,14 @@ export default function FloatingCoachG() {
   React.useEffect(() => {
     return subscribeFloatingCoachGOpen((request) => {
       if (request?.question) {
+        // A new question from Security Analysis must not inherit an older answer.
+        requestEpoch.current += 1;
+        securityAdmission.current = null;
+        securityRequest.current = false;
+        Speech.stop();
+        setSpeaking(false);
+        setAsking(false);
+        setAnswer(null);
         setQuestion(request.question);
       }
       setOpen(true);
@@ -178,7 +180,7 @@ export default function FloatingCoachG() {
     setOpen(false); router.push({pathname:"/trade",params:p});
   }
 
-  if (authLoading || !user || shouldHide(pathname)) return null;
+  if (authLoading || !user || shouldHideFloatingCoachG(pathname)) return null;
 
   async function buildScreenContext() {
     let quote = null;
