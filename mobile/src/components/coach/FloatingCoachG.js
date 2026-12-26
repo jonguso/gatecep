@@ -8,6 +8,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../../features/auth/hooks/useAuth";
 import { subscribePracticeSelection } from "../../features/auth/realProductModeSession.uat01k1";
 import { askFloatingCoachG, transcribeFloatingCoachG } from "../../features/coach/api/floatingCoachApi";
+import { parseSecurityDecisionQuestion } from "../../features/coach/coachSecurityDecisionService";
+import { loadCoachSecurityDecision } from "../../features/coach/coachSecurityDecisionRuntime";
+import { requireRealAdvisoryContext } from "../../services/trade/brokerActionPlanStore";
+import { readRealGrant, getRealGrantExpiry } from "../../features/auth/realGrantSession.uat01j3";
 import { loadCanonicalNseQuotes } from "../../services/markets/canonicalNseQuoteService";
 import {
   subscribeDecisionConversation, getDecisionConversationSession,
@@ -59,8 +63,25 @@ export default function FloatingCoachG() {
   const [decisionInput, setDecisionInput] = useState("");
   const identityRef = useRef(accessToken);
   const requestEpoch = useRef(0);
+  const securityAdmission = useRef(null);
+  const securityRequest = useRef(false);
+  // A new security result must not survive a REAL-grant expiry or replacement.
+  useEffect(() => {
+    if(answer?.kind!=="REAL_SECURITY_DECISION")return undefined;
+    const admission=securityAdmission.current;
+    const revoke=()=>{
+      if(securityAdmission.current!==admission)return;
+      if(!admission||identityRef.current!==admission.token||readRealGrant(admission.token)!==admission.grant||
+          getRealGrantExpiry(admission.token)<=Date.now())clearRealCoachView();
+    };
+    revoke();
+    const timer=setInterval(revoke,500);
+    const expiry=setTimeout(revoke, admission&&identityRef.current===admission.token?Math.max(0,(getRealGrantExpiry(admission.token)??0)-Date.now()):0);
+    return ()=>{clearInterval(timer);clearTimeout(expiry);};
+  },[answer]);
   function clearRealCoachView() {
     requestEpoch.current += 1;
+    securityAdmission.current=null; securityRequest.current=false;
     Speech.stop();
     setSpeaking(false);
     setAsking(false);
@@ -180,10 +201,22 @@ export default function FloatingCoachG() {
   async function ask(promptText = question) {
     const finalQuestion = String(promptText || "").trim();
     if (!finalQuestion) { setAnswer({ answer: "Ask or speak a question first.", confidence: null, evidence: [] }); return; }
-    const epoch=requestEpoch.current;
+    const epoch=++requestEpoch.current;
+    const intent=parseSecurityDecisionQuestion(finalQuestion);
+    securityRequest.current=Boolean(intent);
+    securityAdmission.current=null;
     try {
       setAsking(true);
       setAnswer(null);
+      if(intent){
+        const {result,admission}=await loadCoachSecurityDecision({intent,accessToken});
+        await requireRealAdvisoryContext(admission);
+        if(requestEpoch.current!==epoch)return;
+        securityAdmission.current=admission;
+        setAnswer(result);
+        if(autoSpeak)speakAnswer(result.recommendation+". "+result.answer);
+        return;
+      }
       const screenContext=await buildScreenContext();
       if(requestEpoch.current!==epoch)return;
       const result = await askFloatingCoachG({ accessToken, question: finalQuestion, screenContext });
@@ -232,7 +265,25 @@ export default function FloatingCoachG() {
     }
   }
 
+  async function openSecurityDecisionAnalysis(path) {
+    const admission=securityAdmission.current, epoch=requestEpoch.current;
+    if(!admission)return;
+    try {
+      await requireRealAdvisoryContext(admission);
+      if(requestEpoch.current!==epoch||securityAdmission.current!==admission)return;
+      closeCoach();
+      router.push(path);
+    } catch {if(requestEpoch.current===epoch)clearRealCoachView();}
+  }
+
   function closeCoach() {
+    if(securityRequest.current){
+      requestEpoch.current+=1;
+      securityRequest.current=false;
+      securityAdmission.current=null;
+      setAnswer(null);
+      setAsking(false);
+    }
     Speech.stop();
     setSpeaking(false);
     setOpen(false);
@@ -264,8 +315,13 @@ export default function FloatingCoachG() {
             {transcribing ? <Text style={styles.voiceStatus}>Transcribing securely…</Text> : null}
             <Pressable style={styles.voicePreference} onPress={() => { if (autoSpeak) Speech.stop(); setAutoSpeak((value) => !value); }}><Text style={styles.voicePreferenceText}>{autoSpeak ? "🔊 Spoken replies on" : "🔇 Spoken replies off"}</Text></Pressable>
             {answer ? <View style={styles.answerCard}>
-              <View style={styles.meta}>{answer?.recommendation ? <Text style={styles.chip}>{answer.recommendation}</Text> : null}{Number.isFinite(Number(answer?.confidence)) ? <Text style={styles.chip}>{answer.confidence}% confidence</Text> : null}</View>
+              <View style={styles.meta}>{answer?.recommendation ? <Text style={styles.chip}>{answer.recommendation}</Text> : null}{answer.kind==="REAL_SECURITY_DECISION" ? (Number.isFinite(answer.researchConfidence)?<Text style={styles.chip}>{answer.researchConfidence}% research confidence</Text>:<Text style={styles.chip}>Confidence unavailable</Text>) : (answer.confidence!==null&&answer.confidence!==undefined&&Number.isFinite(Number(answer.confidence))?<Text style={styles.chip}>{answer.confidence}% confidence</Text>:null)}</View>
+              {answer.kind==="REAL_SECURITY_DECISION"&&answer.marketRating?<Text style={styles.evidence}>Market rating: {answer.marketRating}</Text>:null}
               <Text style={styles.answer}>{answer.answer}</Text>
+              {answer.kind==="REAL_SECURITY_DECISION"&&answer.symbol?<View style={styles.actions}>
+                <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis(`/security/${answer.symbol}`)}><Text style={styles.altText}>Security analysis</Text></Pressable>
+                <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/portfolio-risk")}><Text style={styles.altText}>Portfolio risk</Text></Pressable>
+              </View>:null}
               <View style={styles.speechActions}><Pressable onPress={() => speaking ? (Speech.stop(), setSpeaking(false)) : speakAnswer(answer.answer)}><Text style={styles.replay}>{speaking ? "■ Stop voice" : "▶ Read aloud"}</Text></Pressable></View>
               {(answer.evidence || []).map((item) => <Text key={item} style={styles.evidence}>• {item}</Text>)}
               <Text style={styles.disclaimer}>Educational guidance—not an order. Coach G cannot modify holdings, cash, goals, or Investor DNA.</Text>
