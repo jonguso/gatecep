@@ -44,9 +44,10 @@ import {
 } from "../src/features/risk/riskProfiles";
 
 import {
-  calculateResponsivePanelHeight,
   InvestorTopChromeHeader
 } from "../src/components/mobile/MobileUI";
+import InvestorAnalyticsDisclosure from "../src/components/mobile/InvestorAnalyticsDisclosure";
+import { summarizeConcentrationEvidence, summarizeWorstModeledStress } from "../src/features/analytics/investorAnalyticsOverviewService";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 
 const PROFILE_ORDER = [
@@ -67,44 +68,6 @@ const SCENARIO_FILTERS = [
   "INTEREST_RATE_SHOCK"
 ];
 
-const RISK_SECTIONS = [
-  {
-    id: "assessment",
-    title: "Coach G Risk Assessment",
-    description: "Review the consolidated risk score, priority issue, insights, and actions."
-  },
-  {
-    id: "profile",
-    title: "Risk Profile & Limits",
-    description: "Inspect or change the active policy and its saved risk thresholds."
-  },
-  {
-    id: "concentration",
-    title: "Concentration Analysis",
-    description: "Inspect individual holding, top-position, and sector exposure."
-  },
-  {
-    id: "diversification",
-    title: "Diversification",
-    description: "Review diversification components and improvement actions."
-  },
-  {
-    id: "history",
-    title: "Historical Risk Metrics",
-    description: "Inspect genuine return history, volatility, drawdown, and risk ratios."
-  },
-  {
-    id: "stress",
-    title: "Stress Testing",
-    description: "Review modeled losses without changing holdings, cash, or orders."
-  },
-  {
-    id: "alerts",
-    title: "Risk Alerts",
-    description: "Review policy-based concentration and historical risk warnings."
-  }
-];
-
 // PC-030M20AV3E RESPONSIVE CALIBRATION
 export default function PortfolioRiskScreen() {
   const params = useLocalSearchParams();
@@ -113,7 +76,7 @@ export default function PortfolioRiskScreen() {
   const riskFocused = useRef(false);
   const riskExpiryTimer = useRef(null);
   const riskIdentity = useRef(null);
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth } = useWindowDimensions();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [switchingProfile, setSwitchingProfile] = useState(null);
@@ -126,7 +89,6 @@ export default function PortfolioRiskScreen() {
   const [error, setError] = useState("");
   const [alertFilter, setAlertFilter] = useState("ALL");
   const [scenarioFilter, setScenarioFilter] = useState("ALL");
-  const [activeSection, setActiveSection] = useState(null);
   const [selectedSector, setSelectedSector] = useState(null);
 
   const profiles = useMemo(() => {
@@ -486,22 +448,11 @@ export default function PortfolioRiskScreen() {
           null
         )
       : null;
-  const activeSectionIndex = RISK_SECTIONS.findIndex(
-    (section) => section.id === activeSection
-  );
-  const previousSection = activeSectionIndex > 0 ? RISK_SECTIONS[activeSectionIndex - 1] : null;
-  const nextSection = activeSectionIndex >= 0 && activeSectionIndex < RISK_SECTIONS.length - 1
-    ? RISK_SECTIONS[activeSectionIndex + 1]
-    : null;
-  const detailPanelHeight = calculateResponsivePanelHeight(windowHeight);
-  const moveToSection = (sectionId) => {
-    setActiveSection(sectionId);
-    requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: 0, animated: false }));
-  };
+  const concentrationView = summarizeConcentrationEvidence(concentration);
+  const stress = summarizeWorstModeledStress(stressTests);
   const exitRisk = () => router.canGoBack?.()
     ? router.back()
     : router.replace("/(tabs)/dashboard");
-  const isCompact = windowWidth < 600;
 
   return (
     <ScrollView ref={scrollRef} style={styles.screen} contentContainerStyle={[
@@ -513,19 +464,19 @@ export default function PortfolioRiskScreen() {
       <View style={[styles.pageHeader, windowWidth < 600 && { flexDirection: "column", alignItems: "stretch" }]}>
         <InvestorTopChromeHeader
           compact={windowWidth < 720}
+          style={windowWidth < 600 ? { width: "100%" } : { width: "auto", flex: 1, minWidth: 0 }}
           testID="portfolio-risk-top-chrome"
         >
           <View style={styles.pageHeaderText}>
-            <Text style={styles.eyebrow}>PC-020</Text>
             <Text style={[styles.title, windowWidth < 720 && { fontSize: 28, lineHeight: 34 }, windowWidth < 480 && { fontSize: 25, lineHeight: 31 }]}>Portfolio Risk</Text>
             <Text style={styles.subtitle}>
-              Review current REAL portfolio risk, then open one focused detail.
+              Current risk findings, concentration limits and modeled stress exposure.
             </Text>
           </View>
         </InvestorTopChromeHeader>
         <View style={styles.headerActions}>
-          <Pressable style={styles.headerButton} onPress={() => activeSection ? moveToSection(null) : exitRisk()}>
-            <Text style={styles.headerButtonText}>{activeSection ? "Overview" : "‹ Back"}</Text>
+          <Pressable style={styles.headerButton} onPress={exitRisk}>
+            <Text style={styles.headerButtonText}>‹ Back</Text>
           </Pressable>
           <Pressable style={styles.headerButton} onPress={() => router.replace("/(tabs)/dashboard")}>
             <Text style={styles.headerButtonText}>Home</Text>
@@ -539,231 +490,133 @@ export default function PortfolioRiskScreen() {
         </View>
       ) : null}
 
-      <View style={[activeSection ? styles.hidden : styles.hero, windowWidth < 520 && !activeSection && { flexDirection: "column", alignItems: "stretch" }]}>
+      <Section title="Risk findings">
+        <Text style={styles.cardText}>{concentrationView.available ? `${concentrationView.breached} breaches and ${concentrationView.warnings} warnings against configured limits.` : "Current concentration assessment is unavailable."}</Text>
+        {concentrationView.alerts.slice(0, 3).map(alert => <InsightCard key={alert.id} insight={alert} />)}
+        {concentrationView.alerts.length > 3 ? <InvestorAnalyticsDisclosure title="More concentration findings" summary={`${concentrationView.alerts.length - 3} additional findings`}>
+          {concentrationView.alerts.slice(3).map(alert => <InsightCard key={alert.id} insight={alert} />)}
+        </InvestorAnalyticsDisclosure> : null}
+        <View style={styles.darkCard}>
+          <Row label="Risk management score (partial)" value={advisor?.health?.overallScore == null ? "Not available" : `${advisor.health.overallScore}/100`} />
+          <Row label="Stress exposure (hypothetical)" value={stress ? formatLabel(stressTests?.status || "HYPOTHETICAL") : "Not available"} />
+          {stress ? <><Row label="Worst modeled scenario" value={stress.label} /><Row label="Estimated loss" value={`KES ${money(stress.lossAmount)} (${nullablePercent(stress.lossPercentage)})`} danger /></> : <Text style={styles.cardText}>Modeled losses are unavailable.</Text>}
+          <Text style={styles.cardText}>Historical volatility, drawdown and return-based risk metrics require verified valuation history. They are not currently connected.</Text>
+        </View>
+        <Text style={styles.cardText}>Use the top-right Coach G control to discuss the findings. Stress scenarios are hypothetical; no trades are executed.</Text>
+      </Section>
+
+      <View style={[styles.hero, windowWidth < 520 && { flexDirection: "column", alignItems: "stretch" }]}>
         <ScoreCircle value={diversification?.score} color="#f97316" />
         <View style={styles.heroText}>
           <Text style={styles.heroLabel}>Diversification Score</Text>
-          <Text style={styles.heroGrade}>
-            {diversification?.grade?.label || "Not Available"}
-          </Text>
-          <Text style={styles.heroDescription}>
-            {diversification?.grade?.description ||
-              "Portfolio diversification information is unavailable."}
-          </Text>
+          <Text style={styles.heroGrade}>{diversification?.grade?.label || "Not Available"}</Text>
+          <Text style={styles.heroDescription}>Diversification measures the distribution of holdings. It does not override risk-limit breaches or modeled stress exposure.</Text>
         </View>
       </View>
-
-      <View style={activeSection ? styles.hidden : styles.grid}>
-        <Metric
-  label="Holdings Market Value"
-  value={`KES ${money(
-    portfolio?.holdingsValue ??
-    portfolio?.totalValue
-  )}`}
-/>
-        <Metric label="Holdings" value={portfolio?.holdingsCount || 0} />
-                <Metric
-          label="Concentration Alerts"
-          value={
-            concentration?.status === "LIMIT_BREACH"
-              ? `${concentration?.summary?.breached || 0} Breach${
-                  Number(concentration?.summary?.breached || 0) === 1
-                    ? ""
-                    : "es"
-                }`
-              : Number(concentration?.summary?.warnings || 0) > 0
-              ? `${concentration?.summary?.warnings || 0} Warning${
-                  Number(concentration?.summary?.warnings || 0) === 1
-                    ? ""
-                    : "s"
-                }`
-              : "Not assessed"
-          }
-          danger={
-            concentration?.status === "LIMIT_BREACH"
-          }
-        />
-        <Metric label="Risk Metrics" value={formatLabel(metrics?.status || "NOT_READY")} />
-        <Metric
-          label="Stress Exposure"
-          value={formatLabel(stressTests?.status || "NOT_READY")}
-          danger={["HIGH_EXPOSURE", "CRITICAL_EXPOSURE"].includes(stressTests?.status)}
-        />
-        <Metric
-          label="Active Profile"
-          value={configuration?.profileLabel || "Not configured"}
-        />
+      <View style={styles.grid}>
+        <Metric label="Holdings market value" value={portfolio?.holdingsValue == null ? "Not available" : `KES ${money(portfolio.holdingsValue)}`} />
+        <Metric label="Holdings" value={portfolio?.holdingsCount ?? "Not available"} />
+        <Metric label="Concentration breaches" value={concentrationView.breached ?? "Not assessed"} danger={concentrationView.breached > 0} />
+        <Metric label="Active profile" value={configuration?.profileLabel || "Not configured"} />
       </View>
 
-      {!activeSection ? (
-        <Section
-          title="Risk Details"
-          description="Choose one area to inspect. Each detail opens as a focused mobile screen."
-        >
-          <View style={[styles.detailMenu, isCompact && styles.detailMenuCompact]}>
-            {RISK_SECTIONS.map((section) => (
-              <Pressable
-                key={section.id}
-                style={[styles.detailButton, isCompact && styles.detailButtonCompact]}
-                onPress={() => moveToSection(section.id)}
-              >
-                <View style={styles.detailButtonText}>
-                  <Text style={styles.detailButtonTitle}>{section.title}</Text>
-                  <Text style={styles.detailButtonDescription}>
-                    {section.description}
-                  </Text>
-                </View>
-                <Text style={styles.detailChevron}>›</Text>
-              </Pressable>
-            ))}
-          </View>
-        </Section>
-      ) : (
-        <View style={styles.detailNavigation}>
-          <Pressable onPress={() => moveToSection(previousSection?.id || null)}>
-            <Text style={styles.detailBack}>{previousSection ? `‹ Previous: ${previousSection.title}` : "‹ Risk Overview"}</Text>
-          </Pressable>
-          <Text style={styles.detailPosition}>
-            {activeSectionIndex + 1} of {RISK_SECTIONS.length}
-          </Text>
-        </View>
-      )}
-
-      {activeSection ? (
-      <View style={[styles.detailPanel, { height: detailPanelHeight }]}>
-      <ScrollView style={styles.detailPanelScroll} contentContainerStyle={styles.detailPanelContent} nestedScrollEnabled showsVerticalScrollIndicator>
+      <InvestorAnalyticsDisclosure title="Sector and security exposure" summary="Inspect current concentration and security-level limits" initiallyExpanded={params?.section === "concentration"}>
       <Section
-        style={activeSection === "assessment" ? null : styles.hidden}
-        title="Partial Coach G Risk Assessment"
-        description="A consolidated assessment of concentration, diversification, stress resilience, and available historical evidence."
+        title="Concentration Analysis"
+        description="Review sector exposure first, then tap a sector to inspect its securities."
       >
-        <View style={styles.heroDark}>
-          <ScoreCircle value={advisor?.health?.overallScore} color="#c084fc" />
-          <View style={styles.heroText}>
-            <Text style={styles.advisorGrade}>
-              {advisor?.health?.grade?.label || "Not Available"}
-            </Text>
-            <Text style={styles.riskLevel}>
-              Risk Level: {formatLabel(advisor?.health?.grade?.riskLevel || "UNKNOWN")}
-            </Text>
-            <Text style={styles.heroDescription}>
-              {advisor?.health?.overallScore != null
-      ? "Partial risk assessment. Historical risk remains unavailable; stress scenarios are hypothetical."
-      : "Risk assessment is not currently available."}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.grid}>
-          <ScoreMetric
-            label="Diversification"
-            value={advisor?.health?.components?.diversification}
-          />
-          <ScoreMetric
-            label="Concentration"
-            value={advisor?.health?.components?.concentration}
-          />
-          <ScoreMetric
-            label="Stress Resilience"
-            value={advisor?.health?.components?.stressResilience}
-          />
-          <ScoreMetric
-            label="Historical Risk"
-            value={advisor?.health?.components?.historicalRisk}
-            unavailableLabel="Not enough history"
-          />
-        </View>
-
         <View style={styles.darkCard}>
+          <Row label="Largest Sector" value={largestSector?.sector || "Not available"} />
           <Row
-            label="Advisor Status"
-            value={formatLabel(advisor?.status || "NOT_READY")}
-            danger={["ACTION_REQUIRED", "CRITICAL_REVIEW"].includes(advisor?.status)}
+            label="Largest Sector %"
+            value={nullablePercent(concentration?.sectorConcentration?.largestSectorPercentage)}
+            danger={
+              concentration?.status === "LIMIT_BREACH" &&
+              Number(
+                concentration?.sectorConcentration?.largestSectorPercentage || 0
+              ) > Number(limits?.maximumSectorPercentage || 0)
+            }
           />
           <Row
-            label="Concentration Breaches"
-            value={advisor?.concentration?.breached ?? "N/A"}
-            danger={Number(advisor?.concentration?.breached || 0) > 0}
+            label="Effective Sectors"
+            value={nullableMetric(concentration?.sectorConcentration?.effectiveSectors)}
           />
           <Row
-            label="Concentration Warnings"
-            value={advisor?.concentration?.warnings ?? "N/A"}
-          />
-          <Row
-            label="Historical Observations"
-            value={advisor?.historicalRisk?.returnObservations ?? "N/A"}
-          />
-          <Row
-            label="Stress Status"
-            value={formatLabel(advisor?.stress?.status || "UNKNOWN")}
-            danger={["HIGH_EXPOSURE", "CRITICAL_EXPOSURE"].includes(
-              advisor?.stress?.status
-            )}
+            label="Sector Limit"
+            value={nullablePercent(limits?.maximumSectorPercentage)}
           />
         </View>
 
-        <View
-          style={[
-            styles.priorityCard,
-            advisor?.priorityIssue?.severity === "HIGH" && styles.priorityHigh,
-            advisor?.priorityIssue?.severity === "CRITICAL" &&
-              styles.priorityCritical
-          ]}
-        >
-          <Text style={styles.priorityLabel}>Highest-Priority Risk Issue</Text>
-          <Text style={styles.priorityTitle}>
-            {advisor?.priorityIssue?.title || "Risk assessment not available"}
-          </Text>
-          <Text style={styles.cardText}>
-            {advisor?.priorityIssue?.message ||
-              "A complete priority-issue assessment is not available."}
-          </Text>
-          <Text style={styles.prioritySeverity}>
-            Severity: {formatLabel(advisor?.priorityIssue?.severity || "NONE")}
-          </Text>
-        </View>
-
-        <View style={styles.summaryCardPurple}>
-          <Text style={styles.summaryLabel}>Coach G Summary</Text>
-          <Text style={styles.summaryText}>
-            {advisor?.summary || "No Coach G risk summary is currently available."}
-          </Text>
-        </View>
-
-        <Text style={styles.subheading}>Risk Insights</Text>
-        {Array.isArray(advisor?.insights) && advisor.insights.length ? (
-          advisor.insights.map((insight, index) => (
-            <InsightCard
-              key={insight?.code || `RISK-INSIGHT-${index}`}
-              insight={insight}
+        <Text style={styles.subheading}>Sector Exposure</Text>
+        {Array.isArray(concentration?.sectors) && concentration.sectors.length ? (
+          concentration.sectors.map((sector) => (
+            <ExposureCard
+              key={sector.sector}
+              title={sector.sector}
+              subtitle={`${sector.holdingsCount} holding(s)`}
+              percentage={sector.percentage}
+              value={sector.value}
+              status={sector?.limit?.status}
+              limit={sector?.limit?.limitValue}
+              onPress={() => setSelectedSector(sector)}
+              actionLabel="View securities"
             />
           ))
         ) : (
-          <SuccessCard
-            title="Risk insights not assessed"
-            message="A complete REAL risk assessment is not yet available."
-          />
-        )}
-
-        <Text style={styles.subheading}>Recommended Review Actions</Text>
-        {Array.isArray(advisor?.recommendedActions) &&
-        advisor.recommendedActions.length ? (
-          advisor.recommendedActions.map((action, index) => (
-            <ActionCard
-              key={action?.code || `RISK-ACTION-${index}`}
-              action={action}
-            />
-          ))
-        ) : (
-          <SuccessCard
-            title="Review actions not assessed"
-            message="REAL risk-review actions have not yet been evaluated."
+          <EmptyState
+            title="No Sector Exposure"
+            message="No sector-level concentration data is available."
           />
         )}
       </Section>
 
+      </InvestorAnalyticsDisclosure>
+      <Modal
+        visible={Boolean(selectedSector)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedSector(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalEyebrow}>SECTOR SECURITIES</Text>
+                <Text style={styles.modalTitle}>{selectedSector?.sector || "Sector"}</Text>
+                <Text style={styles.modalSubtitle}>
+                  {selectedSectorHoldings.length} security{selectedSectorHoldings.length === 1 ? "" : "ies"} • KES {money(selectedSector?.value)}
+                </Text>
+              </View>
+              <Pressable style={styles.modalClose} onPress={() => setSelectedSector(null)}>
+                <Text style={styles.modalCloseText}>Close</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={styles.modalContent}>
+              {selectedSectorHoldings.length ? selectedSectorHoldings.map((holding) => (
+                <ExposureCard
+                  key={holding?.symbol || holding?.name}
+                  title={holding?.symbol || "Security"}
+                  subtitle={holding?.name || holding?.symbol || "Security"}
+                  percentage={holding?.allocationPercentage ?? holding?.percentage}
+                  value={holding?.marketValue ?? holding?.value}
+                  status={holding?.limit?.status}
+                  limit={holding?.limit?.limitValue ?? limits?.maximumSingleHoldingPercentage}
+                />
+              )) : (
+                <EmptyState
+                  title="No Securities Available"
+                  message="The selected sector has no security-level concentration evidence."
+                />
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+
+      <InvestorAnalyticsDisclosure title="Risk profile and limits" summary="Review or explicitly change the saved risk policy" initiallyExpanded={params?.section === "profile"}>
       <Section
-        style={activeSection === "profile" ? null : styles.hidden}
         title="Risk Profile"
         description="The active policy controls concentration, volatility, drawdown, liquidity, and alert thresholds."
       >
@@ -836,112 +689,72 @@ export default function PortfolioRiskScreen() {
       </Section>
 
       <Section
-        style={activeSection === "profile" ? null : styles.hidden}
         title="Configured Risk Limits"
         description="Saved REAL risk thresholds used in available concentration and stress assessments."
       >
         <LimitGrid limits={limits} />
       </Section>
 
+      </InvestorAnalyticsDisclosure>
+      <InvestorAnalyticsDisclosure title="Modeled stress scenarios" summary="Compare hypothetical losses by scenario">
       <Section
-        style={activeSection === "concentration" ? null : styles.hidden}
-        title="Concentration Analysis"
-        description="Review sector exposure first, then tap a sector to inspect its securities."
+        title="Stress Testing"
+        description="Models portfolio losses without modifying holdings, cash, or orders."
       >
-        <View style={styles.darkCard}>
-          <Row label="Largest Sector" value={largestSector?.sector || "Not available"} />
+        <View style={styles.worstCard}>
+          <Text style={styles.priorityLabel}>Worst Modeled Scenario</Text>
+          <Text style={styles.priorityTitle}>
+            {worstScenario?.label || "No scenario available"}
+          </Text>
           <Row
-            label="Largest Sector %"
-            value={`${Number(
-              concentration?.sectorConcentration?.largestSectorPercentage || 0
-            ).toFixed(2)}%`}
-            danger={
-              concentration?.status === "LIMIT_BREACH" &&
-              Number(
-                concentration?.sectorConcentration?.largestSectorPercentage || 0
-              ) > Number(limits?.maximumSectorPercentage || 0)
+            label="Estimated Loss"
+            value={worstScenario?.lossAmount == null ? "Not available" : `KES ${money(worstScenario.lossAmount)}`}
+            danger
+          />
+          <Row
+            label="Loss Percentage"
+            value={worstScenario?.lossPercentage == null ? "N/A" : `${Number(worstScenario.lossPercentage).toFixed(2)}%`}
+            danger
+          />
+          <Row
+            label="Stressed Value"
+            value={worstScenario?.stressedPortfolioValue == null ? "Not available" : `KES ${money(worstScenario.stressedPortfolioValue)}`}
+          />
+          <Row
+            label="Severity"
+            value={worstScenario ? "Hypothetical scenario" : "Not available"}
+          />
+          <Row
+            label="Largest Contributor"
+            value={
+              worstScenario?.largestContributor?.symbol ||
+              worstScenario?.largestContributor?.sector ||
+              "Not available"
             }
-          />
-          <Row
-            label="Effective Sectors"
-            value={Number(
-              concentration?.sectorConcentration?.effectiveSectors || 0
-            ).toFixed(2)}
-          />
-          <Row
-            label="Sector Limit"
-            value={`${Number(limits?.maximumSectorPercentage || 0).toFixed(2)}%`}
           />
         </View>
 
-        <Text style={styles.subheading}>Sector Exposure</Text>
-        {Array.isArray(concentration?.sectors) && concentration.sectors.length ? (
-          concentration.sectors.map((sector) => (
-            <ExposureCard
-              key={sector.sector}
-              title={sector.sector}
-              subtitle={`${sector.holdingsCount} holding(s)`}
-              percentage={sector.percentage}
-              value={sector.value}
-              status={sector?.limit?.status}
-              limit={sector?.limit?.limitValue}
-              onPress={() => setSelectedSector(sector)}
-              actionLabel="View securities"
-            />
+        <FilterRow
+          values={SCENARIO_FILTERS}
+          selected={scenarioFilter}
+          onSelect={setScenarioFilter}
+        />
+
+        {visibleScenarios.length ? (
+          visibleScenarios.map((scenario) => (
+            <ScenarioCard key={scenario.id} scenario={scenario} />
           ))
         ) : (
           <EmptyState
-            title="No Sector Exposure"
-            message="No sector-level concentration data is available."
+            title="No Stress Scenarios"
+            message="No scenarios are available for the selected category."
           />
         )}
       </Section>
 
-      <Modal
-        visible={Boolean(selectedSector)}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedSector(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.modalEyebrow}>SECTOR SECURITIES</Text>
-                <Text style={styles.modalTitle}>{selectedSector?.sector || "Sector"}</Text>
-                <Text style={styles.modalSubtitle}>
-                  {selectedSectorHoldings.length} security{selectedSectorHoldings.length === 1 ? "" : "ies"} • KES {money(selectedSector?.value)}
-                </Text>
-              </View>
-              <Pressable style={styles.modalClose} onPress={() => setSelectedSector(null)}>
-                <Text style={styles.modalCloseText}>Close</Text>
-              </Pressable>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.modalContent}>
-              {selectedSectorHoldings.length ? selectedSectorHoldings.map((holding) => (
-                <ExposureCard
-                  key={holding?.symbol || holding?.name}
-                  title={holding?.symbol || "Security"}
-                  subtitle={holding?.name || holding?.symbol || "Security"}
-                  percentage={holding?.allocationPercentage ?? holding?.percentage}
-                  value={holding?.marketValue ?? holding?.value}
-                  status={holding?.limit?.status}
-                  limit={holding?.limit?.limitValue ?? limits?.maximumSingleHoldingPercentage}
-                />
-              )) : (
-                <EmptyState
-                  title="No Securities Available"
-                  message="The selected sector has no security-level concentration evidence."
-                />
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
+      </InvestorAnalyticsDisclosure>
+      <InvestorAnalyticsDisclosure title="Diversification evidence" summary="Inspect underlying score components">
       <Section
-        style={activeSection === "diversification" ? null : styles.hidden}
         title="Diversification"
         description="Combines holding count, concentration, HHI, effective holdings, and sector distribution."
       >
@@ -999,8 +812,9 @@ export default function PortfolioRiskScreen() {
         )}
       </Section>
 
+      </InvestorAnalyticsDisclosure>
+      {metrics?.history?.status && metrics.history.status !== "NOT_AVAILABLE" ? <InvestorAnalyticsDisclosure title="Historical risk evidence">
       <Section
-        style={activeSection === "history" ? null : styles.hidden}
         title="Historical Risk Metrics"
         description="Historical REAL risk metrics require verified REAL valuation history; they are not currently available."
       >
@@ -1072,112 +886,9 @@ export default function PortfolioRiskScreen() {
         </View>
       </Section>
 
-      <Section
-        style={activeSection === "stress" ? null : styles.hidden}
-        title="Stress Testing"
-        description="Models portfolio losses without modifying holdings, cash, or orders."
-      >
-        <View style={styles.worstCard}>
-          <Text style={styles.priorityLabel}>Worst Modeled Scenario</Text>
-          <Text style={styles.priorityTitle}>
-            {worstScenario?.label || "No scenario available"}
-          </Text>
-          <Row
-            label="Estimated Loss"
-            value={`KES ${money(worstScenario?.lossAmount)}`}
-            danger
-          />
-          <Row
-            label="Loss Percentage"
-            value={worstScenario?.lossPercentage == null ? "N/A" : `${Number(worstScenario.lossPercentage).toFixed(2)}%`}
-            danger
-          />
-          <Row
-            label="Stressed Value"
-            value={`KES ${money(worstScenario?.stressedPortfolioValue)}`}
-          />
-          <Row
-            label="Severity"
-            value={worstScenario ? "Hypothetical scenario" : "Not available"}
-          />
-          <Row
-            label="Largest Contributor"
-            value={
-              worstScenario?.largestContributor?.symbol ||
-              worstScenario?.largestContributor?.sector ||
-              "Not available"
-            }
-          />
-        </View>
-
-        <FilterRow
-          values={SCENARIO_FILTERS}
-          selected={scenarioFilter}
-          onSelect={setScenarioFilter}
-        />
-
-        {visibleScenarios.length ? (
-          visibleScenarios.map((scenario) => (
-            <ScenarioCard key={scenario.id} scenario={scenario} />
-          ))
-        ) : (
-          <EmptyState
-            title="No Stress Scenarios"
-            message="No scenarios are available for the selected category."
-          />
-        )}
-      </Section>
-
-      <Section
-        style={activeSection === "alerts" ? null : styles.hidden}
-        title="Risk Alerts"
-        description="Combined concentration and historical risk warnings generated against the active policy."
-      >
-        <FilterRow
-          values={ALERT_FILTERS}
-          selected={alertFilter}
-          onSelect={setAlertFilter}
-        />
-
-        {visibleAlerts.length ? (
-          visibleAlerts.map((alert, index) => (
-            <InsightCard key={alert?.id || `ALERT-${index}`} insight={alert} />
-          ))
-        ) : (
-          <SuccessCard
-            title="No evaluated alerts"
-            message="REAL risk policy alerts have not yet been evaluated."
-          />
-        )}
-      </Section>
-      </ScrollView>
-      </View>
-      ) : null}
-
-      <View style={activeSection ? styles.protectionCard : styles.hidden}>
-        <Text style={styles.protectionTitle}>Analytics Only</Text>
-        <Text style={styles.protectionText}>
-          PC-020 does not place trades, change holdings, modify cash, or submit
-          broker instructions. Risk results and stress losses are planning
-          estimates produced from the current portfolio, saved limits, and
-          available history.
-        </Text>
-      </View>
-
-      {activeSection ? <Pressable
-        style={styles.secondaryButton}
-        onPress={() =>
-          activeSection
-            ? moveToSection(nextSection?.id || null)
-            : exitRisk()
-        }
-      >
-        <Text style={styles.secondaryButtonText}>
-          {activeSection
-            ? nextSection ? `Next: ${nextSection.title} ›` : "Finish: Risk Overview"
-            : "Back to Previous Page"}
-        </Text>
-      </Pressable> : <InvestorJourneyNavigation stage="risk" onRefresh={() => loadData({ showFullLoader: false })} refreshing={refreshing} nextLabel="Continue to Goals & Wealth Journey" />}
+      </InvestorAnalyticsDisclosure> : null}
+      <Text style={styles.cardText}>Risk analysis is advisory. Holdings, cash and broker instructions remain unchanged.</Text>
+      <InvestorJourneyNavigation stage="risk" onRefresh={() => loadData({ showFullLoader: false })} refreshing={refreshing} nextLabel="Continue to Goals & Wealth Journey" />
     </ScrollView>
   );
 }

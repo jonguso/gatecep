@@ -8,7 +8,7 @@ import {
   useWindowDimensions,
   View
 } from "react-native";
-import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import Svg, {
   Circle,
   Line,
@@ -28,6 +28,7 @@ import {
 import {
   readProductMode
 } from "../src/features/auth/realProductModeSession.uat01k1";
+import { summarizeCurrentContributors } from "../src/features/analytics/investorAnalyticsOverviewService";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
 import { InvestorTopChromeHeader } from "../src/components/mobile/MobileUI";
 
@@ -44,7 +45,6 @@ const PERFORMANCE_SECTIONS = [
 ];
 
 export default function Performance() {
-  const params = useLocalSearchParams();
   const scrollRef = useRef(null);
   const performanceGeneration = useRef(0);
   const performanceFocused = useRef(false);
@@ -53,8 +53,8 @@ export default function Performance() {
   const [loading, setLoading] = useState(true);
   const [snapshots, setSnapshots] = useState([]);
   const [canonicalMetrics, setCanonicalMetrics] = useState(null);
-const [currentHealth, setCurrentHealth] = useState(null);
-const [historicalSummary, setHistoricalSummary] = useState(null);
+  const [currentHealth, setCurrentHealth] = useState(null);
+  const [historicalSummary, setHistoricalSummary] = useState(null);
   const [benchmarkGoalIntel, setBenchmarkGoalIntel] = useState(null);
   const [activeSection, setActiveSection] = useState(null);
 
@@ -70,37 +70,10 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
   const [showTimelineCash, setShowTimelineCash] = useState(false);
   const [selectedTimelinePoint, setSelectedTimelinePoint] = useState(null);
 
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth } = useWindowDimensions();
   const isCompactViewport = windowWidth < 720;
   const isNarrowViewport = windowWidth < 480;
-  const activeSectionIndex = PERFORMANCE_SECTIONS.findIndex((section) => section.id === activeSection);
-  const previousSection = activeSectionIndex > 0 ? PERFORMANCE_SECTIONS[activeSectionIndex - 1] : null;
-  const nextSection = activeSectionIndex >= 0 && activeSectionIndex < PERFORMANCE_SECTIONS.length - 1
-    ? PERFORMANCE_SECTIONS[activeSectionIndex + 1]
-    : null;
-  /*
-   * PC-031M4R5B1
-   *
-   * Focused Performance detail is a bounded working region.
-   * Do not use the legacy ratio-based panel calculator here.
-   *
-   * The overview remains a normal document/flow page. Only
-   * active detail mode receives a viewport budget so its inner
-   * ScrollView owns variable detail content predictably.
-   *
-   * This is the migration boundary before Performance adopts
-   * the shared contained-screen shell.
-   */
-  const detailViewportReserve = isCompactViewport ? 250 : 210;
-  const detailPanelHeight = Math.max(
-    280,
-    Number(windowHeight || 720) - detailViewportReserve
-  );
-
-  const moveToSection = (sectionId) => {
-    setActiveSection(sectionId);
-    requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: 0, animated: false }));
-  };
+  const moveToSection = (sectionId) => setActiveSection(value => value === sectionId ? null : sectionId);
   const exitPerformance = () => router.canGoBack?.()
     ? router.back()
     : router.replace("/(tabs)/dashboard");
@@ -229,7 +202,9 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
         availableCash,
         netWorth,
         performanceAssessment:
-          result?.performanceAssessment ?? null
+          result?.performanceAssessment ?? null,
+        currentPerformance: result?.currentPerformance ?? null,
+        marketPriceCoverage: result?.marketPriceCoverage ?? null
       });
 
       // No historical source is trusted merely because it
@@ -455,25 +430,25 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
     );
   }
 
+  const contributors = summarizeCurrentContributors(canonicalMetrics?.currentPerformance);
+  const historyAvailable = Boolean(historicalSummary && snapshots.length);
   return (
     <ScrollView ref={scrollRef} style={styles.screen} contentContainerStyle={[styles.content, styles.av3afContent, !isCompactViewport && styles.av3afContentWide, isCompactViewport && styles.av3afContentCompact, isNarrowViewport && styles.av3afContentNarrow]}>
       <View style={[styles.headerRow, isCompactViewport && styles.av3afHeaderCompact]}>
         <InvestorTopChromeHeader
           compact={isCompactViewport}
-          style={styles.performanceIdentity}
+          style={[styles.performanceIdentity, isCompactViewport && { width: "100%", flex: 0 }]}
           testID="performance-top-chrome-header"
         >
           <Text style={[styles.title, isCompactViewport && styles.av3afTitleCompact, isNarrowViewport && styles.av3afTitleNarrow]}>Performance</Text>
           <Text style={styles.subtitle}>
-            {activeSection
-              ? PERFORMANCE_SECTIONS.find((section) => section.id === activeSection)?.title
-              : "Portfolio value, gains, cash, and health over time."}
+            Portfolio value, unrealized gains and verified historical performance.
           </Text>
         </InvestorTopChromeHeader>
 
         <View style={[styles.headerActions, isCompactViewport && styles.av3afHeaderActionsCompact]}>
-          <Pressable style={[styles.dashboardButton, isCompactViewport && styles.av3afHeaderButtonCompact]} onPress={() => activeSection ? moveToSection(null) : exitPerformance()}>
-            <Text style={styles.dashboardText}>{activeSection ? "Overview" : "‹ Back"}</Text>
+          <Pressable style={[styles.dashboardButton, isCompactViewport && styles.av3afHeaderButtonCompact]} onPress={exitPerformance}>
+            <Text style={styles.dashboardText}>‹ Back</Text>
           </Pressable>
           <Pressable style={[styles.dashboardButton, isCompactViewport && styles.av3afHeaderButtonCompact]} onPress={() => router.replace("/(tabs)/dashboard")}>
             <Text style={styles.dashboardText}>Home</Text>
@@ -483,14 +458,15 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
 
       {!metrics.latest ? (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>No Snapshot Yet</Text>
+          <Text style={styles.cardTitle}>Current performance unavailable</Text>
           <Text style={styles.body}>
-            Historical observations are not yet available from verified REAL portfolio evidence.
+            Current verified REAL portfolio figures are unavailable.
           </Text>
         </View>
       ) : (
         <>
-          <View style={[styles.summary, isNarrowViewport && styles.av3afSummaryNarrow, activeSection && styles.hidden]}>
+          <View style={[styles.summary, isNarrowViewport && styles.av3afSummaryNarrow]}>
+            <SummaryItem label="Net worth" value={`KES ${money(metrics.latest.netWorth)}`} cyan />
             <SummaryItem
               label="Holdings Market Value"
               value={`KES ${money(metrics.latest.currentValue)}`}
@@ -524,7 +500,7 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
                       ).toFixed(2)}%)`
               }
               positive={
-                metrics.latest.netGainLoss != null &&
+                metrics.latest.netGainLoss == null ? undefined :
                 metrics.latest.netGainLoss >= 0
               }
             />
@@ -557,68 +533,39 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
             />
 
             <SummaryItem
-              label="Partial Health Score"
+              label="Health score (partial)"
               value={
                 metrics.latest.healthScore !== null &&
                 metrics.latest.healthScore !== undefined
                   ? `${Number(
                       metrics.latest.healthScore
-                    ).toFixed(0)}/100 ${
-                      metrics.latest.healthRating
-                        ? `(${metrics.latest.healthRating})`
-                        : ""
-                    }`
+                    ).toFixed(0)}/100`
                   : "N/A"
               }
             />
           </View>
 
-          <View style={[styles.performanceMenu, activeSection && styles.hidden]}>
-            <Text style={styles.performanceMenuTitle}>Performance Details</Text>
-            <Text style={styles.performanceMenuText}>Choose one area to inspect. Each detail opens as a focused mobile screen.</Text>
-            <View style={styles.performanceMenuList}>
-            {PERFORMANCE_SECTIONS.map((section) => (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${section.title}`}
-                key={section.id}
-                style={({ pressed }) => [styles.performanceMenuButton, windowWidth < 600 && styles.performanceMenuButtonCompact, isNarrowViewport && styles.av3afMenuButtonNarrow, pressed && styles.performanceMenuButtonPressed]}
-                onPress={() => moveToSection(section.id)}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.performanceMenuButtonTitle}>{section.title}</Text>
-                  {windowWidth >= 600 ? <Text style={styles.performanceMenuButtonText}>{section.summary}</Text> : null}
-                </View>
-                <Text style={styles.performanceMenuArrow}>›</Text>
-              </Pressable>
-            ))}
-            </View>
-          </View>
+          {canonicalMetrics?.marketPriceCoverage ? <Text style={styles.body}>Valuation: {formatPerformanceLabel(canonicalMetrics.marketPriceCoverage.status) || "Unavailable"} · {canonicalMetrics.marketPriceCoverage.updated}/{canonicalMetrics.marketPriceCoverage.total} holding records priced using market quotes ({canonicalMetrics.marketPriceCoverage.staleCount} stale); {canonicalMetrics.marketPriceCoverage.brokerValuationCount} broker valuation fallback.</Text> : null}
 
-          {activeSection ? (
-            <View style={[styles.detailNavigation, isNarrowViewport && styles.av3afDetailNavigationNarrow]}>
-              <Pressable style={styles.detailBackButton} onPress={() => moveToSection(previousSection?.id || null)}>
-                <Text style={styles.detailBackText}>{previousSection ? `‹ Previous: ${previousSection.title}` : "‹ Performance Overview"}</Text>
-              </Pressable>
-              <Text style={styles.detailPosition}>{activeSectionIndex + 1} of {PERFORMANCE_SECTIONS.length}</Text>
+          {contributors ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Current holding performance</Text>
+              <Text style={styles.body}>{contributors.positive} securities with unrealized gains · {contributors.negative} with unrealized losses · {contributors.flat} unchanged.</Text>
+              {contributors.best ? <SummaryItem label={`Largest unrealized gain · ${contributors.best.symbol}`} value={`KES ${money(contributors.best.gainLoss)}`} positive /> : null}
+              {contributors.worst ? <SummaryItem label={`Largest unrealized loss · ${contributors.worst.symbol}`} value={`KES ${money(contributors.worst.gainLoss)}`} positive={false} /> : null}
+              <Text style={styles.body}>Current valuation compared with remaining invested cost, not historical or realized returns.</Text>
             </View>
-          ) : null}
+          ) : <View style={styles.card}><Text style={styles.cardTitle}>Current holding attribution</Text><Text style={styles.body}>Verified invested-cost evidence is incomplete.</Text></View>}
 
-          {activeSection ? (
-          <View
-            style={[
-              styles.detailPanel,
-              styles.performanceDetailWorkspace,
-              { height: detailPanelHeight }
-            ]}
-          >
-          <ScrollView
-            style={styles.detailPanelScroll}
-            contentContainerStyle={styles.detailPanelContent}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator
-          >
-          <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow, activeSection !== "timeline" && styles.hidden]}>
+          {!historyAvailable ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Performance over time</Text>
+              <Text style={styles.body}>Verified REAL valuation history is not connected to this screen. Period returns, drawdown, benchmark comparisons, milestones and historical health cannot yet be assessed.</Text>
+              <Text style={styles.body}>Current unrealized performance remains available above. No missing history is reconstructed or counted as zero.</Text>
+            </View>
+          ) : (
+          <>
+          <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow]}>
             <View style={[styles.sectionHeaderRow, isNarrowViewport && styles.av3afSectionHeaderNarrow]}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.cardTitle}>
@@ -861,7 +808,7 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
             )}
           </View>
 
-          <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow, activeSection !== "historical" && styles.hidden]}>
+          <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow]}>
             <View style={[styles.sectionHeaderRow, isNarrowViewport && styles.av3afSectionHeaderNarrow]}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.cardTitle}>
@@ -932,6 +879,16 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
             ) : null}
           </View>
 
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Supporting historical evidence</Text>
+            {PERFORMANCE_SECTIONS.filter(section => !["timeline","historical","goal"].includes(section.id)).map(section => (
+              <Pressable key={section.id} accessibilityRole="button" accessibilityState={{ expanded: activeSection === section.id }}
+                onPress={() => moveToSection(section.id)} style={styles.performanceMenuButton}>
+                <Text style={styles.performanceMenuButtonTitle}>{section.title}</Text>
+                <Text style={styles.performanceMenuArrow}>{activeSection === section.id ? "−" : "+"}</Text>
+              </Pressable>
+            ))}
+          </View>
           <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow, activeSection !== "benchmark" && styles.hidden]}>
             <View style={[styles.sectionHeaderRow, isNarrowViewport && styles.av3afSectionHeaderNarrow]}>
               <View style={{ flex: 1 }}>
@@ -1110,235 +1067,6 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
                     ?.benchmark
                     ?.message ||
                     "N/A — insufficient genuine benchmark history. GateCEP will not substitute a synthetic or zero benchmark return."}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-
-          <View style={[styles.card, isNarrowViewport && styles.av3afCardNarrow, activeSection !== "goal" && styles.hidden]}>
-            <View style={[styles.sectionHeaderRow, isNarrowViewport && styles.av3afSectionHeaderNarrow]}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>
-                  Goal Progress Intelligence
-                </Text>
-
-                <Text style={styles.body}>
-                  Progress uses canonical REAL Net Worth and the existing
-                  Wealth Journey goal contract.
-                </Text>
-              </View>
-
-              <View style={styles.observationBadge}>
-                <Text style={styles.observationBadgeText}>
-                  {formatPerformanceLabel(
-                    benchmarkGoalIntel
-                      ?.goal
-                      ?.status
-                  ) || "N/A"}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.analyticsGrid}>
-              <AnalyticsMetric
-                label="Goal"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.goalName ||
-                  "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Current Net Worth"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.currentNetWorth !== null &&
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.currentNetWorth !== undefined
-                    ? `KES ${money(
-                        benchmarkGoalIntel
-                          .goal
-                          .currentNetWorth
-                      )}`
-                    : "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Target Amount"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.targetAmount !== null &&
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.targetAmount !== undefined
-                    ? `KES ${money(
-                        benchmarkGoalIntel
-                          .goal
-                          .targetAmount
-                      )}`
-                    : "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Current Progress"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.currentProgressPercentage !== null &&
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.currentProgressPercentage !== undefined
-                    ? `${Number(
-                        benchmarkGoalIntel
-                          .goal
-                          .currentProgressPercentage
-                      ).toFixed(1)}%`
-                    : "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Remaining"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.remainingAmount !== null &&
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.remainingAmount !== undefined
-                    ? `KES ${money(
-                        benchmarkGoalIntel
-                          .goal
-                          .remainingAmount
-                      )}`
-                    : "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Target Date"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.targetDate ||
-                  "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Projected Value"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.projectedValue !== null &&
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.projectedValue !== undefined
-                    ? `KES ${money(
-                        benchmarkGoalIntel
-                          .goal
-                          .projectedValue
-                      )}`
-                    : "N/A"
-                }
-              />
-
-              <AnalyticsMetric
-                label="Required Monthly Contribution"
-                value={
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.requiredMonthlyContribution !== null &&
-                  benchmarkGoalIntel
-                    ?.goal
-                    ?.requiredMonthlyContribution !== undefined
-                    ? `KES ${money(
-                        benchmarkGoalIntel
-                          .goal
-                          .requiredMonthlyContribution
-                      )}`
-                    : "N/A"
-                }
-              />
-            </View>
-
-            <View style={styles.goalProgressTrack}>
-              <View
-                style={[
-                  styles.goalProgressFill,
-                  {
-                    width: `${Math.max(
-                      0,
-                      Math.min(
-                        Number(
-                          benchmarkGoalIntel
-                            ?.goal
-                            ?.currentProgressPercentage ||
-                          0
-                        ),
-                        100
-                      )
-                    )}%`
-                  }
-                ]}
-              />
-            </View>
-
-            <Text style={styles.performanceIntelMessage}>
-              {benchmarkGoalIntel
-                ?.goal
-                ?.message ||
-                "N/A — no active real-investor goal evidence is available."}
-            </Text>
-
-            {benchmarkGoalIntel
-              ?.goal
-              ?.nextBestAction
-              ?.label ? (
-              <View style={styles.goalActionBox}>
-                <Text style={styles.goalActionTitle}>
-                  Existing Wealth Journey Next Step
-                </Text>
-
-                <Text style={styles.goalActionLabel}>
-                  {benchmarkGoalIntel
-                    .goal
-                    .nextBestAction
-                    .label}
-                </Text>
-
-                {benchmarkGoalIntel
-                  ?.goal
-                  ?.nextBestAction
-                  ?.reason ? (
-                  <Text style={styles.goalActionReason}>
-                    {benchmarkGoalIntel
-                      .goal
-                      .nextBestAction
-                      .reason}
-                  </Text>
-                ) : null}
-              </View>
-            ) : null}
-
-            {!benchmarkGoalIntel?.goal?.hasTargetDate &&
-            benchmarkGoalIntel?.goal?.targetAmount ? (
-              <View style={styles.performanceIntelNotice}>
-                <Text style={styles.performanceIntelNoticeTitle}>
-                  Target Date Required for Track Status
-                </Text>
-
-                <Text style={styles.performanceIntelNoticeText}>
-                  GateCEP can calculate current goal progress and the
-                  remaining amount, but it will not claim the investor is
-                  on track or behind without a target date.
                 </Text>
               </View>
             ) : null}
@@ -1869,24 +1597,16 @@ const [historicalSummary, setHistoricalSummary] = useState(null);
               </View>
             ))}
           </View>
-          </ScrollView>
+          </>
+          )}
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Goal progress</Text>
+            <Text style={styles.body}>Review your verified goal projection and recovery options in Wealth Journey.</Text>
+            <Pressable style={styles.dashboardButton} onPress={() => router.push("/wealth-journey")}><Text style={styles.dashboardText}>View goals and recovery options</Text></Pressable>
           </View>
-          ) : null}
         </>
       )}
-
-      {activeSection ? <Pressable
-        style={styles.backButton}
-        onPress={() => activeSection
-          ? moveToSection(nextSection?.id || null)
-          : exitPerformance()}
-      >
-        <Text style={styles.backText}>
-          {activeSection
-            ? nextSection ? `Next: ${nextSection.title} ›` : "Finish: Performance Overview"
-            : "Back to Previous Page"}
-        </Text>
-      </Pressable> : <InvestorJourneyNavigation stage="performance" onRefresh={loadAuthorizedPerformance} nextLabel="Continue to Portfolio Risk" />}
+      <InvestorJourneyNavigation stage="performance" onRefresh={loadAuthorizedPerformance} nextLabel="Continue to Portfolio Risk" />
     </ScrollView>
   );
 }
@@ -3102,7 +2822,8 @@ const styles = StyleSheet.create({
   // global Menu / Coach G top chrome without changing page flow.
   performanceIdentity: {
     flex: 1,
-    minWidth: 0
+    minWidth: 0,
+    width: "auto"
   },
 
   title: { color: "white", fontSize: 32, fontWeight: "900" },
@@ -3775,9 +3496,9 @@ const styles = StyleSheet.create({
   av3afContentWide: { maxWidth: 960, paddingHorizontal: 24 },
   av3afContentCompact: { paddingHorizontal: 16, paddingTop: 24 },
   av3afContentNarrow: { paddingHorizontal: 12 },
-  av3afHeaderCompact: { flexWrap: "wrap", alignItems: "stretch" },
+  av3afHeaderCompact: { flexDirection: "column", alignItems: "stretch" },
   av3afHeaderActionsCompact: { width: "100%", flexWrap: "wrap" },
-  av3afHeaderButtonCompact: { flexGrow: 1, minWidth: 120, alignItems: "center" },
+  av3afHeaderButtonCompact: { flexGrow: 1, minWidth: 90, alignItems: "center" },
   av3afTitleCompact: { fontSize: 28, lineHeight: 34 },
   av3afTitleNarrow: { fontSize: 25, lineHeight: 31 },
   av3afSummaryNarrow: { flexDirection: "column" },

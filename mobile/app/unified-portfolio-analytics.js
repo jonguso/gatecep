@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -20,32 +20,11 @@ import { readProductMode } from "../src/features/auth/realProductModeSession.uat
 
 
 import {
-  calculateResponsivePanelHeight,
   InvestorTopChromeHeader
 } from "../src/components/mobile/MobileUI";
+import InvestorAnalyticsDisclosure from "../src/components/mobile/InvestorAnalyticsDisclosure";
+import { summarizeConcentrationEvidence, summarizeHealthEvidence, summarizeWorstModeledStress } from "../src/features/analytics/investorAnalyticsOverviewService";
 import InvestorJourneyNavigation from "../src/components/mobile/InvestorJourneyNavigation";
-
-const ALERT_FILTERS = ["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
-const ACTION_FILTERS = [
-  "ALL",
-  "RISK",
-  "PERFORMANCE",
-  "REBALANCING",
-  "BROKER_RECONCILIATION",
-  "LIQUIDITY",
-  "OPERATIONS",
-  "DATA_QUALITY",
-  "DIVIDENDS"
-];
-
-const ANALYTICS_SECTIONS = [
-  { id: "health", title: "Executive Health", summary: "Review the weighted portfolio-health classification and component scores." },
-  { id: "scorecard", title: "Analytics Scorecard", summary: "Compare risk, performance, rebalancing, liquidity, and operations." },
-  { id: "actions", title: "Executive Actions", summary: "Inspect ranked advisory priorities and estimated financial impact." },
-  { id: "alerts", title: "Portfolio Alerts", summary: "Review unified risk, performance, and rebalancing alerts." },
-  { id: "holdings", title: "Holdings Analytics", summary: "Inspect security allocation, contribution, return, and risk status." },
-  { id: "operations", title: "Broker & Operations", summary: "Review broker, reconciliation, dividends, income, and rebalance status." }
-];
 
 // PC-030M20AV3E RESPONSIVE CALIBRATION
 export default function UnifiedPortfolioAnalyticsScreen() {
@@ -53,25 +32,17 @@ export default function UnifiedPortfolioAnalyticsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [analytics, setAnalytics] = useState(null);
   const [health, setHealth] = useState(null);
-  const [queue, setQueue] = useState(null);
   const [error, setError] = useState("");
   const params = useLocalSearchParams();
-  const initialSection = ANALYTICS_SECTIONS.some((item) => item.id === params?.section)
-    ? params.section
-    : null;
-  const [alertFilter, setAlertFilter] = useState("ALL");
-  const [actionFilter, setActionFilter] = useState("ALL");
-  const [activeSection, setActiveSection] = useState(initialSection);
   const scrollRef = useRef(null);
   const analyticsGeneration = useRef(0);
   const analyticsFocused = useRef(false);
   const analyticsExpiryTimer = useRef(null);
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth } = useWindowDimensions();
 
   const clearAnalyticsData = useCallback(() => {
     setAnalytics(null);
     setHealth(null);
-    setQueue(null);
   }, []);
 
   const clearAnalyticsExpiryTimer = useCallback(() => {
@@ -151,7 +122,6 @@ export default function UnifiedPortfolioAnalyticsScreen() {
 
       setAnalytics(analyticsResult);
       setHealth(analyticsResult?.healthAssessment ?? null);
-      setQueue(null);
     } catch (loadError) {
       if (!isCurrent()) return;
 
@@ -187,24 +157,6 @@ export default function UnifiedPortfolioAnalyticsScreen() {
     }, [loadData, clearAnalyticsData, clearAnalyticsExpiryTimer])
   );
 
-  const visibleAlerts = useMemo(() => {
-    const alerts = Array.isArray(analytics?.alerts) ? analytics.alerts : [];
-    return alertFilter === "ALL"
-      ? alerts
-      : alerts.filter(
-          (item) => String(item?.severity || "").toUpperCase() === alertFilter
-        );
-  }, [analytics, alertFilter]);
-
-  const visibleActions = useMemo(() => {
-    const actions = Array.isArray(queue?.actions) ? queue.actions : [];
-    return actionFilter === "ALL"
-      ? actions
-      : actions.filter(
-          (item) => String(item?.type || "").toUpperCase() === actionFilter
-        );
-  }, [queue, actionFilter]);
-
   if (loading) {
     return (
       <View style={styles.centerScreen}>
@@ -235,32 +187,12 @@ export default function UnifiedPortfolioAnalyticsScreen() {
     );
   }
 
-  const score = health?.partialScore ?? null;
-  const grade = health?.partialGrade?.label || "Not Available";
-  const activeSectionIndex = ANALYTICS_SECTIONS.findIndex(
-    (section) => section.id === activeSection
-  );
-  const previousSection = activeSectionIndex > 0
-    ? ANALYTICS_SECTIONS[activeSectionIndex - 1]
-    : null;
-  const nextSection = activeSectionIndex >= 0 && activeSectionIndex < ANALYTICS_SECTIONS.length - 1
-    ? ANALYTICS_SECTIONS[activeSectionIndex + 1]
-    : null;
-  const detailPanelHeight = calculateResponsivePanelHeight(windowHeight);
-
-  function moveToSection(sectionId) {
-    setActiveSection(sectionId);
-    requestAnimationFrame(() => {
-      scrollRef.current?.scrollTo({ y: 0, animated: true });
-    });
-  }
-
-  function returnToAnalysis() {
-    setActiveSection(null);
-    requestAnimationFrame(() => {
-      scrollRef.current?.scrollTo({ y: 0, animated: true });
-    });
-  }
+  const healthView = summarizeHealthEvidence(health);
+  const concentrationView = summarizeConcentrationEvidence(analytics?.concentration);
+  const stress = summarizeWorstModeledStress(analytics?.stressTests);
+  const portfolio = analytics?.portfolio;
+  const coverage = analytics?.marketPriceCoverage;
+  const score = healthView.partialScore;
 
   function goBack() {
     if (router.canGoBack?.()) router.back();
@@ -269,359 +201,88 @@ export default function UnifiedPortfolioAnalyticsScreen() {
 
   return (
     <ScrollView ref={scrollRef} style={styles.screen} contentContainerStyle={[
-        styles.content,
-        windowWidth >= 720 && { width: "100%", maxWidth: 960, alignSelf: "center" },
-        windowWidth < 720 && { paddingHorizontal: 16, paddingTop: 32, paddingBottom: 128 },
-        windowWidth < 480 && { paddingHorizontal: 12, paddingTop: 24 }
-      ]}>
+      styles.content,
+      windowWidth >= 720 && { width: "100%", maxWidth: 960, alignSelf: "center" },
+      windowWidth < 720 && { paddingHorizontal: 16, paddingTop: 32, paddingBottom: 128 },
+      windowWidth < 480 && { paddingHorizontal: 12, paddingTop: 24 }
+    ]}>
       <View style={[styles.headerRow, windowWidth < 600 && { flexDirection: "column", alignItems: "stretch" }]}>
-        <InvestorTopChromeHeader
-          compact={windowWidth < 720}
-          style={styles.portfolioAnalysisIdentity}
-          testID="portfolio-analysis-top-chrome-header"
-        >
-          <Text style={styles.eyebrow}>PC-022</Text>
-          <Text style={[styles.title, windowWidth < 720 && { fontSize: 28, lineHeight: 34 }, windowWidth < 480 && { fontSize: 25, lineHeight: 31 }]}>Portfolio Analysis</Text>
-          <Text style={styles.subtitle}>{activeSection
-            ? ANALYTICS_SECTIONS.find((section) => section.id === activeSection)?.title
-            : "Executive health, risk, performance, operations, alerts, and priorities."}</Text>
+        <InvestorTopChromeHeader compact={windowWidth < 720} style={[styles.portfolioAnalysisIdentity, windowWidth < 600 && { width: "100%", flex: 0 }]}
+          testID="portfolio-analysis-top-chrome-header">
+          <Text style={[styles.title, windowWidth < 720 && { fontSize: 28, lineHeight: 34 }]}>Portfolio Analysis</Text>
+          <Text style={styles.subtitle}>Your portfolio position and the issues that need attention.</Text>
         </InvestorTopChromeHeader>
         <View style={styles.headerActions}>
-          <Pressable style={styles.headerButton} onPress={() => activeSection ? returnToAnalysis() : goBack()}>
-            <Text style={styles.headerButtonText}>{activeSection ? "Overview" : "‹ Back"}</Text>
-          </Pressable>
-          <Pressable style={styles.headerButton} onPress={() => router.replace("/(tabs)/dashboard")}>
-            <Text style={styles.headerButtonText}>Home</Text>
-          </Pressable>
+          <Pressable style={styles.headerButton} onPress={goBack}><Text style={styles.headerButtonText}>‹ Back</Text></Pressable>
+          <Pressable style={styles.headerButton} onPress={() => router.replace("/(tabs)/dashboard")}><Text style={styles.headerButtonText}>Home</Text></Pressable>
         </View>
       </View>
 
-      {error ? (
-        <View style={styles.errorCard}>
-          <Text style={styles.errorText}>{error}</Text>
+      <Section title="Portfolio position">
+        <Text style={styles.netWorthValue}>{nullableMoney(portfolio?.netWorth)}</Text>
+        <Text style={styles.heroDescription}>Net worth · REAL all accounts</Text>
+        <View style={styles.grid}>
+          <Metric label="Holdings value" value={nullableMoney(portfolio?.holdingsValue)} />
+          <Metric label="Available cash" value={nullableMoney(portfolio?.availableCash)} />
+          <Metric label="Invested value" value={nullableMoney(portfolio?.investedValue)} />
+          <Metric label="Unrealized gain/loss" value={nullableMoney(portfolio?.totalGainLoss)}
+            danger={portfolio?.totalGainLoss < 0} positive={portfolio?.totalGainLoss > 0} />
+          <Metric label="Holding records" value={portfolio?.holdingsCount ?? "Not available"} />
         </View>
-      ) : null}
+        {coverage ? <Text style={styles.smallMuted}>Market valuation: {formatLabel(coverage.status)} · {coverage.updated ?? "N/A"}/{coverage.total ?? "N/A"} holding records using market quotes ({coverage.staleCount ?? "N/A"} stale); {coverage.brokerValuationCount ?? "N/A"} broker valuation fallback.{coverage.marketDate ? ` Market date: ${coverage.marketDate}.` : ""}</Text> : null}
+      </Section>
 
-      <View style={[styles.hero, activeSection && styles.hidden, windowWidth < 520 && !activeSection && { flexDirection: "column", alignItems: "stretch" }]}>
-        <View style={styles.scoreCircle}>
-          <Text style={styles.scoreValue}>{score === null ? "N/A" : score}</Text>
-          {score !== null ? <Text style={styles.scoreMaximum}>/100</Text> : null}
+      <Section title="What needs attention">
+        {concentrationView.available ? (
+          <>
+            <Text style={styles.cardText}>{concentrationView.breached} concentration breaches · {concentrationView.warnings} warnings against configured limits.</Text>
+            {concentrationView.alerts.slice(0, 3).map(alert => (
+              <MessageCard key={alert.id} title={alert.label || formatLabel(alert.type)}
+                source="Configured risk limits" severity={alert.severity} message={alert.message} />
+            ))}
+            {concentrationView.alerts.length > 3 ? <Text style={styles.smallMuted}>{concentrationView.alerts.length - 3} more findings in Portfolio Risk.</Text> : null}
+          </>
+        ) : <Text style={styles.cardText}>Concentration limits have not been assessed with complete evidence.</Text>}
+        {stress ? <View style={styles.summaryCard}><Text style={styles.summaryLabel}>Modeled stress exposure (hypothetical)</Text><Text style={styles.summaryText}>{stress.label}: estimated loss {nullableMoney(stress.lossAmount)} ({nullablePercent(stress.lossPercentage)}).</Text></View> : <Text style={styles.smallMuted}>Stress scenarios unavailable.</Text>}
+        <Pressable style={styles.secondaryButton} onPress={() => router.push("/portfolio-risk")}><Text style={styles.secondaryButtonText}>Review portfolio risk</Text></Pressable>
+        <Text style={styles.smallMuted}>A complete executive action queue has not been evaluated. These are current risk findings, not broker instructions.</Text>
+      </Section>
+
+      <Section title="Portfolio health">
+        <View style={[styles.hero, windowWidth < 520 && { flexDirection: "column", alignItems: "stretch" }]}>
+          <View style={styles.scoreCircle}><Text style={styles.scoreValue}>{score ?? "N/A"}</Text>{score !== null ? <Text style={styles.scoreMaximum}>/100</Text> : null}</View>
+          <View style={styles.heroContent}>
+            <Text style={styles.heroLabel}>{healthView.available ? `Partial assessment${health?.partialGrade?.label ? " · " + health.partialGrade.label : ""}` : "Assessment unavailable"}</Text>
+            <Text style={styles.heroDescription}>Evidence coverage: {nullablePercent(healthView.coverage)}. This is not a complete portfolio health rating.</Text>
+          </View>
         </View>
-
-        <View style={styles.heroContent}>
-          <Text style={styles.heroLabel}>Partial Portfolio Health Score</Text>
-          <Text style={styles.heroGrade}>{grade}</Text>
-          <Text style={styles.heroStatus}>
-            {formatLabel(health?.status || analytics?.status || "NOT_READY")}
-          </Text>
-          <Text style={styles.heroDescription}>
-            {score !== null
-      ? "Partial assessment. Evidence coverage: " +
-        (health?.weighting?.evidenceCoveragePercentage ?? 0) +
-        "%."
-      : "Portfolio health guidance is not currently available."}
-          </Text>
-        </View>
-      </View>
-
-      <View style={[styles.grid, activeSection && styles.hidden]}>
-        <Metric
-          label="Net Worth"
-          value={`KES ${money(
-            analytics?.portfolio?.netWorth ??
-            analytics?.portfolio?.totalValue
-          )}`}
-        />
-
-        <Metric
-          label="Holdings Value"
-          value={`KES ${money(
-            analytics?.portfolio?.holdingsValue
-          )}`}
-        />
-
-        <Metric
-          label="Invested Value"
-          value={`KES ${money(
-            analytics?.portfolio?.investedValue ??
-            analytics?.portfolio?.investedAmount
-          )}`}
-        />
-
-        <Metric
-          label="Available Cash"
-          value={`KES ${money(
-            analytics?.portfolio?.availableCash
-          )}`}
-        />
-
-        <Metric
-          label="Unrealized Gain / Loss"
-          value={nullableMoney(
-            analytics?.portfolio?.totalGainLoss
-          )}
-          danger={
-            Number(
-              analytics?.portfolio?.totalGainLoss || 0
-            ) < 0
-          }
-          positive={
-            Number(
-              analytics?.portfolio?.totalGainLoss || 0
-            ) > 0
-          }
-        />
-
-        <Metric
-          label="Holdings"
-          value={
-            analytics?.portfolio?.holdingsCount || 0
-          }
-        />
-
-        <Metric
-          label="Priorities"
-          value={
-            analytics?.summary?.priorities ?? "Not Available"
-          }
-        />
-
-        <Metric
-          label="Open Actions"
-          value={
-            queue?.summary?.actionable ?? "Not Available"
-          }
-        />
-      </View>
-
-      <View style={[styles.analysisMenu, activeSection && styles.hidden]}>
-        <Text style={styles.analysisMenuTitle}>Analysis Details</Text>
-        <Text style={styles.analysisMenuText}>Choose one area to inspect. Each opens as a focused mobile screen.</Text>
-        <View style={styles.analysisMenuList}>
-          {ANALYTICS_SECTIONS.map((section) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Open ${section.title}`}
-              key={section.id}
-              style={({ pressed }) => [styles.analysisMenuButton, windowWidth < 600 && styles.analysisMenuButtonCompact, pressed && styles.analysisMenuButtonPressed]}
-              onPress={() => moveToSection(section.id)}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.analysisMenuButtonTitle}>{section.title}</Text>
-                {windowWidth >= 600 ? <Text style={styles.analysisMenuButtonText}>{section.summary}</Text> : null}
-              </View>
-              <Text style={styles.analysisMenuArrow}>›</Text>
-            </Pressable>
+        <View style={styles.grid}>
+          {healthView.components.filter(item => item.score !== null).map(component => (
+            <ScoreMetric key={component.code} label={component.label} value={component.score} />
           ))}
         </View>
-      </View>
-
-      {activeSection ? (
-        <View style={styles.detailNavigation}>
-          <Pressable
-            disabled={!previousSection}
-            style={[styles.detailBackButton, !previousSection && styles.disabled]}
-            onPress={() => previousSection && moveToSection(previousSection.id)}
-          >
-            <Text style={styles.detailBackText} numberOfLines={1}>
-              {previousSection ? `‹ Previous: ${previousSection.title}` : "‹ Previous"}
-            </Text>
-          </Pressable>
-          <Text style={styles.detailPosition}>{activeSectionIndex + 1} of {ANALYTICS_SECTIONS.length}</Text>
-        </View>
-      ) : null}
-
-      {activeSection ? (
-      <View style={[styles.detailPanel, { height: detailPanelHeight }]}>
-      <ScrollView
-        style={styles.detailPanelScroll}
-        contentContainerStyle={styles.detailPanelContent}
-        nestedScrollEnabled
-        showsVerticalScrollIndicator
-      >
-      <Section
-        style={activeSection !== "health" && styles.hidden}
-        title="Executive Health Classification"
-        description="Weighted across risk, performance, allocation alignment, liquidity, and operational integrity."
-      >
-        <View style={styles.grid}>
-          {(health?.components || []).map((component) => (
-            <ScoreMetric
-              key={component.code}
-              label={component.label}
-              value={component.score}
-              unavailableLabel={component.message}
-            />
-          ))}
-        </View>
-
-        <View style={styles.darkCard}>
-          <Row label="Executive Status" value={formatLabel(health?.classification?.status || "NOT_READY")} />
-          <Row label="Action Level" value={formatLabel(health?.classification?.actionLevel || "UNKNOWN")} />
-          <Row label="Available Weight" value={nullablePercent(health?.weighting?.availableWeightPercentage)} />
-          <Row
-            label="Evidence Coverage"
-            value={nullablePercent(
-              health?.weighting?.evidenceCoveragePercentage
-            )}
-          />
-          <Row label="Critical Flags" value={health?.classification?.criticalFlags ?? "Not Available"} danger />
-          <Row label="High Flags" value={health?.classification?.highFlags ?? "Not Available"} danger />
-        </View>
-
-        <View style={styles.summaryCard}>
-          <Text style={styles.summaryLabel}>Executive Summary</Text>
-          <Text style={styles.summaryText}>
-            {health?.message || analytics?.message || "No executive summary is available."}
-          </Text>
-        </View>
+        {healthView.components.some(item => item.score === null) ? (
+          <View style={styles.darkCard}>
+            {healthView.components.filter(item => item.score === null).map(item => (
+              <View key={item.code}><Row label={item.label} value="Not available" /><Text style={styles.smallMuted}>{item.message || "Verified evidence is unavailable."}</Text></View>
+            ))}
+          </View>
+        ) : null}
+        <Text style={styles.smallMuted}>{health?.message || "A complete assessment requires independently verified evidence."}</Text>
       </Section>
 
-      <Section
-        style={activeSection !== "scorecard" && styles.hidden}
-        title="Analytics Scorecard"
-        description="Combined scores and statuses from risk, performance, and rebalancing."
-      >
-        <View style={styles.grid}>
-          <Metric label="Risk (Partial)" value={nullableScore(analytics?.scores?.risk)} />
-          <Metric
-            label="Diversification"
-            value={nullableScore(analytics?.scores?.diversification)}
-          />
-          <Metric label="Performance (Partial)" value={nullableScore(analytics?.scores?.performance)} />
-          <Metric label="Rebalancing" value={nullableScore(analytics?.scores?.rebalancing)} />
-          <Metric label="Liquidity" value={nullableScore(componentScore(health, "LIQUIDITY"))} />
-          <Metric label="Operations" value={nullableScore(componentScore(health, "OPERATIONS"))} />
-        </View>
-
-        <View style={styles.darkCard}>
-          <Row label="Risk Status" value={formatLabel(analytics?.statuses?.risk || "NOT_READY")} />
-          <Row label="Performance Status" value={formatLabel(analytics?.statuses?.performance || "NOT_READY")} />
-          <Row label="Rebalancing Status" value={formatLabel(analytics?.statuses?.rebalancing || "NOT_READY")} />
-          <Row label="Broker Reconciliation" value={formatLabel(analytics?.statuses?.reconciliation || "NOT_READY")} />
-          <Row label="Dividend Status" value={formatLabel(analytics?.statuses?.dividends || "NOT_READY")} />
-        </View>
-      </Section>
-
-      <Section
-        style={activeSection !== "actions" && styles.hidden}
-        title="Executive Action Queue"
-        description="Ranked advisory actions from portfolio health, risk, performance, rebalancing, operations, and data quality."
-      >
-        <View style={styles.darkCard}>
-          <Row label="Queue Status" value={formatLabel(queue?.status || "NOT_READY")} />
-          <Row label="Action Level" value={formatLabel(queue?.actionLevel || "UNKNOWN")} />
-          <Row label="Critical" value={queue?.summary?.critical || 0} danger />
-          <Row label="High" value={queue?.summary?.high || 0} danger />
-          <Row label="Estimated Impact" value={`KES ${money(queue?.summary?.estimatedFinancialImpact)}`} />
-        </View>
-
-        <FilterRow values={ACTION_FILTERS} selected={actionFilter} onSelect={setActionFilter} />
-
-        {visibleActions.length ? (
-          visibleActions.slice(0, 20).map((action, index) => (
-            <MessageCard
-              key={action?.id || `ACTION-${index}`}
-              title={action?.title || "Executive Action"}
-              source={action?.type || action?.source}
-              severity={action?.priority}
-              message={action?.message}
-              footer={`Priority Score: ${action?.priorityScore || 0}`}
-            />
-          ))
-        ) : (
-          <SuccessCard title="No Matching Actions" message="No executive actions match this category." />
-        )}
-      </Section>
-
-      <Section
-        style={activeSection !== "alerts" && styles.hidden}
-        title="Portfolio Alerts"
-        description="Unified alerts from risk, performance, and rebalancing analytics."
-      >
-        <FilterRow values={ALERT_FILTERS} selected={alertFilter} onSelect={setAlertFilter} />
-
-        {visibleAlerts.length ? (
-          visibleAlerts.slice(0, 20).map((alert, index) => (
-            <MessageCard
-              key={alert?.id || `ALERT-${index}`}
-              title={alert?.title || "Portfolio Alert"}
-              source={alert?.source}
-              severity={alert?.severity}
-              message={alert?.message}
-            />
-          ))
-        ) : (
-          <SuccessCard title="No Matching Alerts" message="No alerts match this severity." />
-        )}
-      </Section>
-
-      <Section
-        style={activeSection !== "holdings" && styles.hidden}
-        title="Holdings Overview"
-        description="Current holding value, allocation, contribution, and risk-limit status."
-      >
-        {(analytics?.holdings || []).length ? (
-          analytics.holdings.map((holding, index) => (
-            <View key={holding?.symbol || `HOLDING-${index}`} style={styles.messageCard}>
-              <View style={styles.cardHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.cardTitle}>{holding?.symbol || "Unknown"}</Text>
-                  <Text style={styles.cardSubtitle}>{holding?.name || holding?.sector || "No description"}</Text>
-                </View>
-                <Text style={styles.cardValue}>KES {money(holding?.marketValue)}</Text>
-              </View>
-              <Row label="Allocation" value={nullablePercent(holding?.allocationPercentage)} />
-              <Row label="Gain / Loss" value={nullableMoney(holding?.gainLoss)} />
-              <Row label="Return" value={nullablePercent(holding?.returnPercentage)} />
-              <Row label="Contribution" value={nullablePercent(holding?.contributionPercentage)} />
-              <Row label="Risk Status" value={formatLabel(holding?.riskStatus || "NOT_AVAILABLE")} />
-            </View>
-          ))
-        ) : (
-          <EmptyState title="No Holdings" message="No holding analytics are available." />
-        )}
-      </Section>
-
-      <Section
-        style={activeSection !== "operations" && styles.hidden}
-        title="Broker, Dividends, and Operations"
-        description="Operational portfolio status beyond market analytics."
-      >
-        <View style={styles.darkCard}>
-          <Row label="Broker Connected" value={analytics?.broker?.connected ? "Yes" : "No"} />
-          <Row label="Broker" value={analytics?.broker?.broker || "Not connected"} />
-          <Row label="Broker Account" value={analytics?.broker?.accountName || "Not available"} />
-          <Row label="Reconciliation" value={formatLabel(analytics?.broker?.reconciliationStatus || "NOT_READY")} />
-          <Row label="Upcoming Dividends" value={analytics?.dividends?.upcomingCount || 0} />
-          <Row label="Estimated Annual Income" value={`KES ${money(analytics?.dividends?.estimatedAnnualIncome)}`} />
-          <Row label="Rebalance Recommendations" value={analytics?.rebalancing?.recommendationCount || 0} />
-        </View>
-      </Section>
-
-      </ScrollView>
-      </View>
-      ) : null}
-
-      <View style={[styles.protectionCard, activeSection && styles.hidden]}>
-        <Text style={styles.protectionTitle}>Executive Analytics Only</Text>
-        <Text style={styles.protectionText}>
-          PC-022 consolidates analytics and advisory priorities. It does not
-          place trades, modify holdings, change cash, execute rebalancing, or
-          update broker accounts.
-        </Text>
-      </View>
-
-      {activeSection ? (
-        <Pressable
-          style={styles.journeyNextButton}
-          onPress={() => nextSection ? moveToSection(nextSection.id) : returnToAnalysis()}
-        >
-          <Text style={styles.journeyNextText}>
-            {nextSection ? `Next: ${nextSection.title} ›` : "Finish: Analysis Overview ›"}
-          </Text>
-        </Pressable>
-      ) : <InvestorJourneyNavigation stage="analysis" onRefresh={() => loadData({ fullLoader: false })} refreshing={refreshing} nextLabel="Continue to Performance" />}
+      <InvestorAnalyticsDisclosure title="Holding evidence" summary="Current values, allocation and unrealized returns" initiallyExpanded={params?.section === "holdings"}>
+        {(analytics?.holdings || []).length ? analytics.holdings.map((holding, index) => (
+          <View key={`${holding?.symbol || "holding"}-${index}`} style={styles.messageCard}>
+            <View style={styles.cardHeader}><View style={{ flex: 1 }}><Text style={styles.cardTitle}>{holding?.symbol || "Unknown"}</Text><Text style={styles.cardSubtitle}>{[holding?.name || holding?.sector, holding?.broker, formatLabel(holding?.marketPriceStatus)].filter(Boolean).join(" · ") || "No description"}</Text></View><Text style={styles.cardValue}>{nullableMoney(holding?.marketValue)}</Text></View>
+            <Row label="Allocation (holdings only)" value={nullablePercent(holding?.allocationPercentage)} />
+            <Row label="Unrealized gain/loss" value={nullableMoney(holding?.gainLoss)} />
+            <Row label="Unrealized return" value={nullablePercent(holding?.returnPercentage)} />
+          </View>
+        )) : <Text style={styles.cardText}>No holding analytics are available.</Text>}
+      </InvestorAnalyticsDisclosure>
+      <Text style={styles.smallMuted}>Advisory analysis only. No trades or changes to cash, holdings or saved goals.</Text>
+      <InvestorJourneyNavigation stage="analysis" onRefresh={() => loadData({ fullLoader: false })} refreshing={refreshing} nextLabel="Continue to Performance" />
     </ScrollView>
   );
 }
@@ -739,13 +400,13 @@ function componentScore(health, code) {
 }
 
 function nullablePercent(value) {
-  return value === null || value === undefined
+  return !Number.isFinite(value)
     ? "Not available"
-    : `${Number(value).toFixed(2)}%`;
+    : `${value.toFixed(2)}%`;
 }
 
 function nullableMoney(value) {
-  return value === null || value === undefined
+  return !Number.isFinite(value)
     ? "Not available"
     : `KES ${money(value)}`;
 }
@@ -801,7 +462,7 @@ const styles = StyleSheet.create({
   },
   loadingText: { color: "#94a3b8", marginTop: 14 },
   headerRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  portfolioAnalysisIdentity: { flex: 1, minWidth: 0 },
+  portfolioAnalysisIdentity: { flex: 1, minWidth: 0, width: "auto" },
   headerActions: { flexDirection: "row", gap: 6 }, headerButton: { minHeight: 44, borderRadius: 14, backgroundColor: "#1e293b", borderColor: "#334155", borderWidth: 1, paddingHorizontal: 10, alignItems: "center", justifyContent: "center" },
   headerButtonText: { color: "#67e8f9", fontWeight: "900", fontSize: 12 },
   eyebrow: { color: "#22d3ee", fontWeight: "900" },
@@ -826,7 +487,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center"
   },
-  scoreValue: { color: "#86efac", fontSize: 29, fontWeight: "900" },
+  netWorthValue: { color: "#f8fafc", fontSize: 29, fontWeight: "900" },
+  scoreValue: { color: "#e2e8f0", fontSize: 29, fontWeight: "900" },
   scoreMaximum: { color: "#94a3b8", fontSize: 11, fontWeight: "900" },
   heroContent: { flex: 1 },
   heroLabel: { color: "#67e8f9", fontWeight: "900" },
