@@ -4,9 +4,10 @@ import {useFocusEffect} from "expo-router";
 import {requireRealAdvisoryContext} from "../../../services/trade/brokerActionPlanStore";
 import {loadRecoverySecurityEvidence} from "../goalRecoverySecurityEvidenceRuntime";
 import {buildSectorRecoverySecurityReview} from "../goalRecoverySecurityEvidenceService";
+import {recoveryPortfolioIdentity} from "../goalRecoveryMarketEvidenceService";
 const money=v=>Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 
-export default function RecoverySecurityDrilldown({sectorRow,sectorPlan,months,currentValue,includeCash=true,allowPurchases=true}) {
+export default function RecoverySecurityDrilldown({sectorRow,sectorPlan,months,currentValue,includeCash=true,allowPurchases=true,expectedPortfolioIdentity}) {
   const [state,setState]=useState(null);
   const active=useRef(null);
   const admission=useRef(null);
@@ -23,7 +24,7 @@ export default function RecoverySecurityDrilldown({sectorRow,sectorPlan,months,c
       finally{pending=false;}
     },250);
     return()=>{clearInterval(timer);active.current=null;admission.current=null;};
-  },[sectorRow?.sector,currentValue,includeCash]));
+  },[sectorRow?.sector,currentValue,includeCash,expectedPortfolioIdentity]));
   async function open(){
     const generation=active.current;if(!generation)return;
     setState({loading:true});
@@ -34,6 +35,7 @@ export default function RecoverySecurityDrilldown({sectorRow,sectorPlan,months,c
       if(active.current!==generation)return;
       const value=includeCash?wealth.netWorth:wealth.holdingsValue;
       if(!Number.isFinite(value)||!Number.isFinite(Number(currentValue))||Math.abs(value-Number(currentValue))>.011)throw new Error("Changed portfolio evidence");
+      if(expectedPortfolioIdentity!==undefined && (!expectedPortfolioIdentity || recoveryPortfolioIdentity(wealth)!==expectedPortfolioIdentity))throw new Error("Changed portfolio identity");
       admission.current=expected;
       setState(evidence.status==="AVAILABLE"?{evidence,holdings:wealth.holdings}:{error:evidence.message});
     }catch{if(active.current===generation)setState({error:"Unable to verify the current REAL investment evidence. Return and recalculate."});}

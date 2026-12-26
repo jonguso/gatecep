@@ -2,10 +2,13 @@ import { readRealGoalMode, captureRealGoalSession, rejectRealGoalSession } from 
 import { buildCurrentInvestorWealthJourney } from "./wealthJourneySessionAdapter";
 import { reconcileWealthJourneyRuntimeResult } from "./wealthJourneyRuntimeReconciliation";
 import { loadActivatedWealthJourneyContext } from "./realWealthActivationAdapter";
+import { buildCanonicalRealWealthMetrics } from "./canonicalRealWealthMetricsService";
 
-export async function loadRealCurrentInvestorWealthJourney() {
+export async function loadRealCurrentInvestorWealthJourney({ includeRecoveryWealth = false } = {}) {
   const mode = await readRealGoalMode();
   const session = mode === "REAL" ? await captureRealGoalSession() : null;
+  // The recovery snapshot is available only to the authenticated REAL route.
+  if (includeRecoveryWealth && !session) rejectRealGoalSession();
   const verify = async () => {
     if (session) await captureRealGoalSession(session);
     else if (await readRealGoalMode() === "REAL") rejectRealGoalSession();
@@ -65,13 +68,17 @@ export async function loadRealCurrentInvestorWealthJourney() {
     };
   }
 
+  const recoveryWealth = includeRecoveryWealth
+    ? buildCanonicalRealWealthMetrics(activation.canonical)
+    : null;
   const raw =
     await buildCurrentInvestorWealthJourney({
       seedContext: activation.advisorInput
     });
 
   await verify();
-  return reconcileWealthJourneyRuntimeResult(raw);
+  const result = reconcileWealthJourneyRuntimeResult(raw);
+  return includeRecoveryWealth ? { ...result, recoveryWealth } : result;
 }
 
 export async function loadRealWealthJourneyHomeCard() {

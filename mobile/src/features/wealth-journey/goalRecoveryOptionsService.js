@@ -20,9 +20,10 @@ function key(value) {
 
 export async function loadCurrentGoalRecoveryOptions({
   goalId,
-  goalName
+  goalName,
+  includeRecoveryWealth = false
 } = {}) {
-  const result = await loadRealCurrentInvestorWealthJourney();
+  const result = await loadRealCurrentInvestorWealthJourney({ includeRecoveryWealth });
   const advice = safeArray(result?.experience?.journey?.goalAdvice);
   const requestedId = clean(goalId);
   const requestedName = key(goalName);
@@ -40,12 +41,20 @@ export async function loadCurrentGoalRecoveryOptions({
     ? matches[0]
     : result?.experience?.journey?.topPriorityGoal || advice[0] || null;
 
+  // The advisor's display goal contains only id/name/currency. The full
+  // persisted planning goal (target/date) is normalized in progress.goal.
+  const displayGoal = selected?.goal;
+  const planningGoal = selected?.progress?.goal;
+  if (displayGoal && planningGoal && clean(displayGoal.id) !== clean(planningGoal.id)) {
+    throw new Error("The selected goal identity does not match its planning evidence.");
+  }
   const recovery = selected?.recovery || {};
   const scenarios = safeArray(recovery?.scenarios);
 
   return {
+    ...(includeRecoveryWealth ? { wealth: result?.recoveryWealth ?? null } : {}),
     available: Boolean(recovery?.recoveryNeeded && scenarios.length),
-    goal: selected?.goal || selected?.progress?.goal || null,
+    goal: planningGoal || displayGoal || null,
     progress: selected?.progress || null,
     scenarios,
     recommendedScenarioId: recovery?.recommendedScenarioId || null,

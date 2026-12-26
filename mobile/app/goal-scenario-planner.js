@@ -7,7 +7,7 @@ import { loadUnifiedPortfolioRuntime } from "../src/portfolio/unifiedPortfolioAp
 import { buildGoalDiversificationScenario } from "../src/features/wealth-journey/goalDiversificationScenarioService";
 import { readRecoveryOptionContext, initialRecoveryProposal, buildRecoveryOptionProjection } from "../src/features/wealth-journey/goalRecoveryOptionScenarioService";
 import {loadCurrentGoalRecoveryOptions} from "../src/features/wealth-journey/goalRecoveryOptionsService";
-import {loadCanonicalRealWealthMetrics} from "../src/features/wealth-journey/canonicalRealWealthMetricsService";
+import {recoveryPortfolioIdentity} from "../src/features/wealth-journey/goalRecoveryMarketEvidenceService";
 import {readRankedRecoveryContext,buildRankedRecoveryProjection,rankedRecoveryBackRoute} from "../src/features/wealth-journey/goalRecoveryRankedScenarioService";
 import {requireRealAdvisoryContext} from "../src/services/trade/brokerActionPlanStore";
 import RecoverySecurityDrilldown from "../src/features/wealth-journey/components/RecoverySecurityDrilldown";
@@ -38,12 +38,13 @@ function RankedRecoverySimulation({goalId,id}) {
     (async()=>{
       try {
         const expected=await requireRealAdvisoryContext();
-        const [data,wealth]=await Promise.all([loadCurrentGoalRecoveryOptions({goalId}),loadCanonicalRealWealthMetrics()]);
+        const data=await loadCurrentGoalRecoveryOptions({goalId,includeRecoveryWealth:true});
+        const wealth=data.wealth;
         await requireRealAdvisoryContext(expected);
         if(!active)return;
         const next=readRankedRecoveryContext(data,wealth,goalId,id);
         if(!next.valid){setError(next.message);return;}
-        admission.current=expected;setContext(next);setEdits(Object.fromEntries(Object.entries(next.initial).map(([k,v])=>[k,String(v)])));
+        admission.current=expected;setContext({...next,portfolioIdentity:recoveryPortfolioIdentity(wealth)});setEdits(Object.fromEntries(Object.entries(next.initial).map(([k,v])=>[k,String(v)])));
       }catch{if(active)setError("Unable to verify the selected REAL goal and portfolio evidence.");}
       finally{if(active)setLoading(false);}
     })();
@@ -118,7 +119,7 @@ function RankedRecoverySimulation({goalId,id}) {
         <RouteRow label="Future equity contributions" value={projection.contributionPlan.equitySectors}/>
         {projection.sectorPlan.map(row=><View key={row.sector}>
           <View style={styles.sectorRow}><Text style={styles.sectorName}>{row.sector}</Text><Text style={styles.muted}>{row.currentPercentage.toFixed(1)}% → {row.simulatedPercentage.toFixed(1)}%</Text></View>
-          <RecoverySecurityDrilldown sectorRow={row} sectorPlan={projection.sectorPlan} months={projection.trajectory.monthsRemaining} currentValue={b.currentValue} includeCash={context.includeCash}/>
+          <RecoverySecurityDrilldown sectorRow={row} sectorPlan={projection.sectorPlan} months={projection.trajectory.monthsRemaining} currentValue={b.currentValue} includeCash={context.includeCash} expectedPortfolioIdentity={context.portfolioIdentity}/>
         </View>)}
       </View>:null}
       </>:<View style={styles.warning}><Text style={styles.warningTitle}>Invalid assumptions</Text><Text style={styles.body}>{projection?.message||"Enter valid simulation assumptions."}</Text></View>}

@@ -61,12 +61,17 @@ export function readRankedRecoveryContext(data,wealth,goalId,id) {
   if(!type||t?.valid!==true||wealth?.active!==true||wealth.safeguards?.practiceIncluded!==false||!Array.isArray(wealth.holdings))return fail("The selected scenario or verified REAL portfolio is unavailable.");
   const asOfDate=clean(progress?.generatedAt).slice(0,10);
   const includeCash=progress?.currentPosition?.includeCash!==false;
-  const currentValue=n(includeCash?wealth.netWorth:wealth.holdingsValue);
+  const verifiedCurrentValue=n(includeCash?wealth.netWorth:wealth.holdingsValue);
+  // Goal progress rounds its starting position to currency cents before projecting.
+  // Reuse that precision only after confirming the current canonical evidence.
+  const currentValue=n(t.currentValue);
   const b={targetAmount:n(t.targetAmount),targetDate:clean(goal.targetDate).slice(0,10),
     monthlyContribution:n(t.monthlyContribution),annualReturnPercentage:n(t.annualReturnAssumption),
     requiredMonthlyContribution:n(t.requiredMonthlyContribution),currentValue,asOfDate};
-  if(!validDay(asOfDate)||!validDay(b.targetDate)||!close(currentValue,t.currentValue)||
-      !close(b.targetAmount,goal.targetAmount)||b.monthlyContribution===null || b.annualReturnPercentage===null || b.requiredMonthlyContribution===null) return fail("Goal assumptions or portfolio evidence changed. Refresh Recovery Options.");
+  if(!validDay(asOfDate)||!validDay(b.targetDate)||
+      !close(b.targetAmount,goal.targetAmount)||b.monthlyContribution===null || b.annualReturnPercentage===null || b.requiredMonthlyContribution===null) return fail("Goal assumptions changed or are incomplete. Refresh Recovery Options.");
+  if(verifiedCurrentValue===null||currentValue===null||
+      Number(verifiedCurrentValue.toFixed(2))!==currentValue) return fail("Verified REAL portfolio value does not match goal progress. Refresh Recovery Options.");
   const sectors=new Map();let currentDefensiveValue=0;
   for(const row of wealth.holdings){
     const value=holdingValue(row);
