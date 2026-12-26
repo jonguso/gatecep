@@ -40,6 +40,7 @@ import cashRoutes from "./modules/cash/cash.routes.js";
 import brokerLinksRoutes from "./modules/broker-links/brokerLinks.routes.js";
 import performanceRoutes from "./modules/performance/performance.routes.js";
 import { createRealValuationHistoryWorker, createRealValuationHistoryReadHandler } from "./modules/portfolio-history/realValuationHistory.mjs";
+import { REAL_OPERATIONAL_EVIDENCE_PATH, createRealOperationalEvidenceReadHandler } from "./modules/portfolio/realOperationalEvidence.mjs";
 import coachRoutes from "./modules/coach/coach.routes.js";
 import eventsRouter from "./modules/events/events.routes.js";
 import notificationsRouter from "./modules/notifications/notifications.routes.js";
@@ -242,7 +243,7 @@ createRealMfaMountHold().install(app);
 // Existing HOLD middleware remains unchanged.
 
 app.use((req, res, next) => {
-  if (req.path === "/portfolio-performance/valuations") res.set("Cache-Control", "no-store");
+  if (req.path === "/portfolio-performance/valuations" || req.path === REAL_OPERATIONAL_EVIDENCE_PATH) res.set("Cache-Control", "no-store");
   const classification =
     classifyRealRequestPath(req.path);
 
@@ -283,6 +284,7 @@ app.use((req, res, next) => {
     (
       req.path === "/user-portfolio" ||
       req.path === "/user-portfolio/accounts" ||
+      req.path === REAL_OPERATIONAL_EVIDENCE_PATH ||
       req.path === "/user-cash"
     );
 
@@ -425,6 +427,10 @@ app.use((req, res, next) => {
   });
 });
 
+// Exact REAL read, after the canonical authorization boundary. No request-triggered writer.
+app.get(REAL_OPERATIONAL_EVIDENCE_PATH, createRealOperationalEvidenceReadHandler({
+  pool, enabled: () => process.env.REAL_ACCESS_ENABLED === "true" && realUatActivationAuthorized()
+}));
 app.use("/user-portfolio", portfolioRoutes);
 app.use("/user-cash", cashRoutes);
 app.use("/user-brokers", brokerLinksRoutes);

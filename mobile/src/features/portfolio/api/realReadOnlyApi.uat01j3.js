@@ -21,6 +21,7 @@ import {
   getRealGrantExpiry
 } from "../../auth/realGrantSession.uat01j3";
 import { readProductMode } from "../../auth/realProductModeSession.uat01k1";
+import { validateRealOperationalEvidence } from "../../analytics/realOperationalEvidenceService";
 import { validateRealValuationHistory } from "../../performance/realValuationHistoryService";
 
 export class RealReadAuthorizationError extends Error {
@@ -223,6 +224,16 @@ export async function getRealPortfolioAccounts() {
 
 export async function getRealCash() {
   return realGet("/user-cash");
+}
+
+// Independent, exact read of current account evidence, bound to REAL session.
+export async function getRealOperationalEvidence() {
+  const token = await getStoredAccessToken();
+  if (readProductMode(token) !== "REAL") throw new RealReadAuthorizationError();
+  const grant = readRealGrant(token), expiry = getRealGrantExpiry(token);
+  if (!grant || !Number.isFinite(expiry) || expiry <= Date.now()) throw new RealReadAuthorizationError();
+  const result = await realGet("/user-portfolio/operational-evidence", { token, grant, expiry });
+  return validateRealOperationalEvidence(result);
 }
 
 // Exact protected server route. No user, account, or historical-date argument.

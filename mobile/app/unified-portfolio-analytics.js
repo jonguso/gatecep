@@ -10,6 +10,8 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
+import { getRealOperationalEvidence, RealReadAuthorizationError } from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
+import { summarizeRealOperationalEvidence } from "../src/features/analytics/realOperationalEvidenceService";
 import { loadAuthorizedRealAnalytics } from "../src/features/analytics/authorizedRealAnalytics.uat01k1";
 import { getStoredAccessToken } from "../src/features/auth/storage/authStorage";
 import {
@@ -105,6 +107,13 @@ export default function UnifiedPortfolioAnalyticsScreen() {
 
       const analyticsResult = await loadAuthorizedRealAnalytics();
       if (!isCurrent()) return;
+      // An unavailable optional read must not hide the already verified portfolio.
+      // Authorization denial, however, must never leave REAL data visible.
+      const operationalEvidence = await getRealOperationalEvidence().catch(readError => {
+        if (readError instanceof RealReadAuthorizationError) throw readError;
+        return null;
+      });
+      if (!isCurrent()) return;
 
       const currentToken = await getStoredAccessToken();
       if (!isCurrent()) return;
@@ -120,7 +129,7 @@ export default function UnifiedPortfolioAnalyticsScreen() {
         return;
       }
 
-      setAnalytics(analyticsResult);
+      setAnalytics({ ...analyticsResult, operationalEvidence });
       setHealth(analyticsResult?.healthAssessment ?? null);
     } catch (loadError) {
       if (!isCurrent()) return;
@@ -189,6 +198,7 @@ export default function UnifiedPortfolioAnalyticsScreen() {
 
   const healthView = summarizeHealthEvidence(health);
   const concentrationView = summarizeConcentrationEvidence(analytics?.concentration);
+  const operations = summarizeRealOperationalEvidence(analytics?.operationalEvidence);
   const stress = summarizeWorstModeledStress(analytics?.stressTests);
   const portfolio = analytics?.portfolio;
   const coverage = analytics?.marketPriceCoverage;
@@ -233,6 +243,11 @@ export default function UnifiedPortfolioAnalyticsScreen() {
       </Section>
 
       <Section title="What needs attention">
+        <View style={styles.summaryCard}>
+          <Text style={styles.summaryLabel}>Broker account evidence</Text>
+          <Text style={styles.summaryText}>{operations.headline}</Text>
+          {operations.findings.map((finding, index) => <Text key={index} style={styles.smallMuted}>{finding}</Text>)}
+        </View>
         {concentrationView.available ? (
           <>
             <Text style={styles.cardText}>{concentrationView.breached} concentration breaches · {concentrationView.warnings} warnings against configured limits.</Text>
@@ -264,7 +279,7 @@ export default function UnifiedPortfolioAnalyticsScreen() {
         {healthView.components.some(item => item.score === null) ? (
           <View style={styles.darkCard}>
             {healthView.components.filter(item => item.score === null).map(item => (
-              <View key={item.code}><Row label={item.label} value="Not available" /><Text style={styles.smallMuted}>{item.message || "Verified evidence is unavailable."}</Text></View>
+              <View key={item.code}><Row label={item.label} value="Not available" /><Text style={styles.smallMuted}>{item.code === "OPERATIONS" ? "Account evidence is reported above; a complete operational health score has not been established." : item.message || "Verified evidence is unavailable."}</Text></View>
             ))}
           </View>
         ) : null}
