@@ -1,3 +1,4 @@
+import { useMarketProductContext } from "../../src/features/auth/hooks/useMarketProductContext";
 import { router, useFocusEffect } from "expo-router";
 import { userGetItem } from "../../src/services/auth/userStorage";
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
@@ -36,6 +37,7 @@ const INVESTOR_MARKET_TABS = [
 
 // PC-030M20AV3F RESPONSIVE CALIBRATION
 export default function Markets() {
+  const context = useMarketProductContext();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const wideWeb = Platform.OS === "web" && windowWidth >= 1100;
   const [tab, setTab] = useState("Equities");
@@ -158,7 +160,7 @@ const ScreenContainer =
         ]}>Markets</Text>
 
         <Text style={styles.subtitle}>
-          Market intelligence center
+          {context.scope === "REAL" ? "REAL Market" : context.scope === "REAL_LOCKED" ? "REAL Market • portfolio access locked" : context.scope === "PRACTICE" ? "Practice Market • virtual trading" : "Public market information"}
         </Text>
 
         <Text style={styles.educationPrompt}>

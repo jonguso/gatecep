@@ -5,6 +5,12 @@ import * as Speech from "expo-speech";
 import { useGlobalSearchParams, usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useMarketProductContext } from "../../features/auth/hooks/useMarketProductContext";
+import { subscribeMarketContext, marketTradeParams } from "../../features/auth/marketProductContext";
+import { loadMarketPracticeContext } from "../../features/investor/marketPracticeContext";
+import { practiceMarketAnswer } from "../../features/coach/practiceMarketCoach";
+import { clearRealGrant } from "../../features/auth/realGrantSession.uat01j3";
+import { selectProductMode } from "../../features/auth/realProductModeSession.uat01k1";
 import { useAuth } from "../../features/auth/hooks/useAuth";
 import { subscribePracticeSelection } from "../../features/auth/realProductModeSession.uat01k1";
 import { askFloatingCoachG, transcribeFloatingCoachG } from "../../features/coach/api/floatingCoachApi";
@@ -26,6 +32,13 @@ import { WEB_SHELL_MIN_WIDTH, shouldHideFloatingCoachG } from "../web/WebTopNavi
 const MAX_RECORDING_SECONDS = 45;
 
 export default function FloatingCoachG() {
+  const context = useMarketProductContext();
+  return <ScopedFloatingCoachG key={context.key} context={context}/>;
+}
+function ScopedFloatingCoachG({context}) {
+  const real = context.scope === "REAL";
+  const practice = context.scope === "PRACTICE";
+  const unlocked = real || practice;
   const pathname = usePathname();
   const router = useRouter();
   const params = useGlobalSearchParams();
@@ -61,7 +74,7 @@ export default function FloatingCoachG() {
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [speaking, setSpeaking] = useState(false);
-  const [decisionSession, setDecisionSession] = useState(() => getDecisionConversationSession()); // PC-030M20AT decision session
+  const [decisionSession, setDecisionSession] = useState(() => real ? getDecisionConversationSession() : null); // PC-030M20AT decision session
   const [decisionInput, setDecisionInput] = useState("");
   const identityRef = useRef(accessToken);
   const requestEpoch = useRef(0);
@@ -93,6 +106,18 @@ export default function FloatingCoachG() {
     clearDecisionConversation();
     setOpen(false);
   }
+  useEffect(() => {
+    const revoke = () => {
+      requestEpoch.current += 1;
+      clearDecisionConversation();
+      Speech.stop();
+    };
+    const unsubscribe = subscribeMarketContext(revoke);
+    return () => {
+      unsubscribe(); requestEpoch.current += 1; Speech.stop();
+      try { if (recorder.isRecording) Promise.resolve(recorder.stop()).catch(()=>{}); } catch {}
+    };
+  }, []);
   useEffect(() => subscribePracticeSelection(clearRealCoachView), []);
   useEffect(() => {
     if (identityRef.current !== accessToken) {
@@ -114,9 +139,9 @@ export default function FloatingCoachG() {
   const prompts = useMemo(() => [
     ...(symbol ? [`Explain ${symbol}`] : []),
     "Analyze my portfolio risk",
-    "How much broker cash do I have?",
+    practice ? "How much virtual cash do I have?" : "How much broker cash do I have?",
     "What should I focus on next?"
-  ], [symbol]);
+  ], [symbol, practice]);
 
   useEffect(() => {
     if (!recording) return undefined;
@@ -129,18 +154,21 @@ export default function FloatingCoachG() {
   }, [recording, recordingSeconds]);
 
   useEffect(() => subscribeDecisionConversation((session) => {
+    if (!real || !context.isCurrent()) return;
     setDecisionSession(session);
     if (session) setOpen(true);
   }), []);
 
   async function sendDecisionAnswer() {
+    if (!real || !context.isCurrent()) return;
     const text=String(decisionInput||"").trim(); if(!text)return;
     submitDecisionConversationAnswer(text); setDecisionInput("");
   }
   async function confirmAndRecommend() {
+    if (!real || !context.isCurrent()) return;
     const session=confirmDecisionConversationSummary(); if(!session)return;
     const epoch=requestEpoch.current;
-    const isCurrent=()=>requestEpoch.current===epoch&&getDecisionConversationSession()===session;
+    const isCurrent=()=>context.isCurrent()&&requestEpoch.current===epoch&&getDecisionConversationSession()===session;
     try {
       setAsking(true);
       const request=buildDecisionRecommendationRequest(session);
@@ -170,9 +198,10 @@ export default function FloatingCoachG() {
   }
 
   function continueDecisionSimulation() {
+    if (!real || !context.isCurrent()) return;
     if (goalRecoveryDiscussion) { finishReviewedRecoveryDiscussion(); return; }
     const x=decisionSession?.scenario||{};
-    const p={mode:"AVERAGE_COST",side:String(x.action||"BUY").toUpperCase(),decisionLab:"1",decisionSource:x.source||"DIRECT"};
+    const p={productScope:"REAL",mode:"AVERAGE_COST",side:String(x.action||"BUY").toUpperCase(),decisionLab:"1",decisionSource:x.source||"DIRECT"};
     if(x.security)p.symbol=String(x.security).toUpperCase();
     if(x.amount)p.decisionAmount=String(x.amount);
     if(x.investorReason)p.decisionReason=x.investorReason;
@@ -193,6 +222,7 @@ export default function FloatingCoachG() {
   }
 
   function speakAnswer(text) {
+    if (!unlocked || !context.isCurrent()) return;
     const spokenText = String(text || "").trim();
     if (!spokenText) return;
     Speech.stop();
@@ -201,6 +231,7 @@ export default function FloatingCoachG() {
   }
 
   async function ask(promptText = question) {
+    if (!unlocked || !context.isCurrent()) return;
     const finalQuestion = String(promptText || "").trim();
     if (!finalQuestion) { setAnswer({ answer: "Ask or speak a question first.", confidence: null, evidence: [] }); return; }
     const epoch=++requestEpoch.current;
@@ -210,35 +241,46 @@ export default function FloatingCoachG() {
     try {
       setAsking(true);
       setAnswer(null);
+      if (practice) {
+        const portfolio = await loadMarketPracticeContext(context.isCurrent);
+        if (!context.isCurrent() || requestEpoch.current !== epoch) return;
+        const result = practiceMarketAnswer({question: finalQuestion, intent, portfolio});
+        setAnswer(result);
+        if (autoSpeak) speakAnswer(result.answer);
+        return;
+      }
+      if (!real || !context.isCurrent()) return;
       if(intent){
         const {result,admission}=await loadCoachSecurityDecision({intent,accessToken});
         await requireRealAdvisoryContext(admission);
-        if(requestEpoch.current!==epoch)return;
+        if(!context.isCurrent()||requestEpoch.current!==epoch)return;
         securityAdmission.current=admission;
         setAnswer(result);
         if(autoSpeak)speakAnswer(result.recommendation+". "+result.answer);
         return;
       }
       const screenContext=await buildScreenContext();
-      if(requestEpoch.current!==epoch)return;
+      if(!context.isCurrent()||requestEpoch.current!==epoch)return;
       const result = await askFloatingCoachG({ accessToken, question: finalQuestion, screenContext });
-      if(requestEpoch.current!==epoch)return;
+      if(!context.isCurrent()||requestEpoch.current!==epoch)return;
       setAnswer(result);
       if (autoSpeak) speakAnswer(result?.answer);
     } catch (error) {
-      if(requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G is temporarily unavailable.", confidence: null, evidence: [] });
+      if(context.isCurrent()&&requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G is temporarily unavailable.", confidence: null, evidence: [] });
     } finally {
       if(requestEpoch.current===epoch)setAsking(false);
     }
   }
 
   async function startRecording() {
+    if (!unlocked || !context.isCurrent()) return;
     try {
       setAnswer(null);
       const permission = await AudioModule.requestRecordingPermissionsAsync();
       if (!permission.granted) throw new Error("Microphone permission is required to speak to Coach G.");
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
+      if (!context.isCurrent()) return;
       recorder.record();
       setRecordingSeconds(0);
       setRecording(true);
@@ -248,19 +290,20 @@ export default function FloatingCoachG() {
   }
 
   async function stopRecordingAndTranscribe() {
-    if (!recording || transcribing) return;
+    if (!unlocked || !context.isCurrent() || !recording || transcribing) return;
     const epoch=requestEpoch.current;
     try {
       setRecording(false);
       setTranscribing(true);
       await recorder.stop();
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      if (!context.isCurrent()) return;
       const result = await transcribeFloatingCoachG({ accessToken, uri: recorder.uri, mimeType: Platform.OS === "web" ? "audio/webm" : "audio/m4a" });
-      if(requestEpoch.current!==epoch)return;
+      if(!context.isCurrent()||requestEpoch.current!==epoch)return;
       setQuestion(result.transcript);
       await ask(result.transcript);
     } catch (error) {
-      if(requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G could not understand that recording.", confidence: null, evidence: [] });
+      if(context.isCurrent()&&requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G could not understand that recording.", confidence: null, evidence: [] });
     } finally {
       setTranscribing(false);
       setRecordingSeconds(0);
@@ -272,7 +315,7 @@ export default function FloatingCoachG() {
     if(!admission)return;
     try {
       await requireRealAdvisoryContext(admission);
-      if(requestEpoch.current!==epoch||securityAdmission.current!==admission)return;
+      if(!context.isCurrent()||requestEpoch.current!==epoch||securityAdmission.current!==admission)return;
       closeCoach();
       router.push(path);
     } catch {if(requestEpoch.current===epoch)clearRealCoachView();}
@@ -298,8 +341,8 @@ export default function FloatingCoachG() {
         <View style={styles.panel}>
           <View style={styles.header}><View><Text style={styles.title}>Coach G</Text><Text style={styles.subtitle}>{symbol ? `${symbol} · Context-aware guidance` : "Your investing companion"}</Text></View><Pressable accessibilityLabel="Close Coach G" onPress={closeCoach}><Text style={styles.close}>✕</Text></Pressable></View>
           <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
-            <Text style={styles.policy}>Uses authenticated REAL broker evidence. Practice activity stays separate. Voice recordings are not retained.</Text>
-            {decisionSession ? <View style={styles.decisionBox}>
+            <Text style={styles.policy}>{real ? "Uses authenticated REAL broker evidence. Practice activity stays separate. Voice recordings are not retained." : practice ? "PRACTICE • Virtual GDB holdings and cash only. No REAL portfolio or Investor DNA." : "REAL access locked. Reauthenticate or explicitly return to Practice."}</Text>
+            {!unlocked ? <View style={styles.actions}><Pressable style={styles.ask} onPress={()=>{closeCoach();router.push("/real-password-reauth");}}><Text style={styles.askText}>Reauthenticate REAL</Text></Pressable><Pressable style={styles.altButton} onPress={()=>{closeCoach();clearRealGrant();selectProductMode("PRACTICE");router.replace("/(tabs)/dashboard");}}><Text style={styles.altText}>Return to Practice</Text></Pressable></View> : real && decisionSession ? <View style={styles.decisionBox}>
               <View style={styles.phaseRow}>{["DISCOVERY","SUMMARY","RECOMMENDATION"].map(x=><Text key={x} style={[styles.phase, (decisionSession.phase===x || (x==="RECOMMENDATION"&&decisionSession.phase==="RECOMMENDATION_READY"))&&styles.phaseOn]}>{x}</Text>)}</View>
               {(decisionSession.turns||[]).map(t=><View key={t.id} style={[styles.turn,t.role==="INVESTOR"?styles.turnInvestor:styles.turnCoach]}><Text style={styles.turnRole}>{t.role==="INVESTOR"?"YOU":"COACH G"}</Text><Text style={styles.turnText}>{t.text}</Text></View>)}
               {decisionSession.phase==="DISCOVERY"?<><TextInput value={decisionInput} onChangeText={setDecisionInput} multiline placeholder="Reply to Coach G…" placeholderTextColor="#64748b" style={styles.input}/><View style={styles.actions}><Pressable style={styles.ask} onPress={sendDecisionAnswer}><Text style={styles.askText}>Send reply</Text></Pressable><Pressable style={styles.altButton} onPress={requestDecisionConversationSummary}><Text style={styles.altText}>Summarize now</Text></Pressable></View></>:null}
@@ -324,6 +367,15 @@ export default function FloatingCoachG() {
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis(`/security/${answer.symbol}`)}><Text style={styles.altText}>Security analysis</Text></Pressable>
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/portfolio-risk")}><Text style={styles.altText}>Portfolio risk</Text></Pressable>
               </View>:null}
+              {practice && answer.kind==="PRACTICE_MARKET_GUIDANCE" ? <View style={styles.actions}>
+                {answer.symbol && ["BUY","SELL"].includes(answer.action) ? <Pressable style={styles.altButton} onPress={()=>{
+                  if (!context.isCurrent()) return;
+                  const p=marketTradeParams("PRACTICE",answer.symbol,answer.action);
+                  if(answer.budget) p.decisionAmount=String(answer.budget);
+                  closeCoach();router.push({pathname:"/trade",params:p});
+                }}><Text style={styles.altText}>Review Practice trade</Text></Pressable> : null}
+                <Pressable style={styles.altButton} onPress={()=>{if(context.isCurrent()){closeCoach();router.push("/(tabs)/coach");}}}><Text style={styles.altText}>Practice Coach</Text></Pressable>
+              </View> : null}
               <View style={styles.speechActions}><Pressable onPress={() => speaking ? (Speech.stop(), setSpeaking(false)) : speakAnswer(answer.answer)}><Text style={styles.replay}>{speaking ? "■ Stop voice" : "▶ Read aloud"}</Text></Pressable></View>
               {(answer.evidence || []).map((item) => <Text key={item} style={styles.evidence}>• {item}</Text>)}
               <Text style={styles.disclaimer}>Educational guidance—not an order. Coach G cannot modify holdings, cash, goals, or Investor DNA.</Text>

@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { router, usePathname } from "expo-router";
 
+import { useMarketProductContext } from "../../features/auth/hooks/useMarketProductContext";
 import { useAuth } from "../../features/auth/hooks/useAuth";
 import { getStoredAccessToken } from "../../features/auth/storage/authStorage";
 import { readRealGrant, clearRealGrant } from "../../features/auth/realGrantSession.uat01j3";
@@ -122,6 +123,7 @@ export function useWideWebShell() {
 export default function WebTopNavigation() {
   const pathname = usePathname();
   const { user, loading } = useAuth();
+  const context = useMarketProductContext();
   const wideWeb = useWideWebShell();
   const ownerId = user?.id ?? null;
   const visible = wideWeb && !loading && !!user &&
@@ -148,10 +150,11 @@ export default function WebTopNavigation() {
     };
   }, [visible, ownerId, pathname]);
 
-  const realActive = visible && !!ownerId && realOwner === ownerId;
+  const realActive = visible && context.scope === "REAL";
   const onRealPress = () => {
     const scope = observerRef.current;
     if (!scope || scope.ownerId !== ownerId || scope.pathname !== pathname) return;
+    if (!context.isCurrent()) return;
     void scope.observer.press(realActive);
   };
 
@@ -176,7 +179,7 @@ export default function WebTopNavigation() {
           {PRIMARY_NAV.map((item) => {
             const active = isActive(pathname, item);
             const realItem = item.route === "/real-password-reauth";
-            const label = realItem && realActive ? "Return to Practice" : item.label;
+            const label = realItem && realActive ? "Return to Practice" : realItem && context.scope === "REAL_LOCKED" ? "Reauthenticate REAL" : item.label;
             return (
               <Pressable
                 key={item.route}

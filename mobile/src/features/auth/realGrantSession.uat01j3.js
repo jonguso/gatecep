@@ -3,9 +3,29 @@
 // REAL authorization is ephemeral and never persisted.
 
 let current = null;
+let expiryTimer = null;
+let revision = 0;
+const listeners = new Set();
+export const getRealGrantRevision = () => revision;
+export function subscribeRealGrantChange(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+function changed() {
+  revision++;
+  for (const listener of [...listeners]) { try { listener(); } catch {} }
+}
+export function peekRealGrant(accessToken) {
+  return current && current.accessToken === accessToken && current.expiresAt > Date.now()
+    ? current.token : null;
+}
 
 export function clearRealGrant() {
+  if (expiryTimer !== null) clearTimeout(expiryTimer);
+  expiryTimer = null;
+  if (!current) return;
   current = null;
+  changed();
 }
 
 export function saveRealGrant({ grant, accessToken }) {
@@ -37,6 +57,12 @@ export function saveRealGrant({ grant, accessToken }) {
     accessToken,
     expiresAt
   });
+  const saved = current;
+  expiryTimer = setTimeout(() => {
+    if (current === saved) clearRealGrant();
+  }, expiresAt - now);
+  expiryTimer?.unref?.();
+  changed();
 }
 
 export function readRealGrant(accessToken) {

@@ -9,6 +9,20 @@ let current = {
 // A focused consumer can react to an explicit Practice selection even
 // when navigation stays on the same route. This grants no authorization.
 const practiceSelectionListeners = new Set();
+const productListeners = new Set();
+let revision = 0;
+export const getProductModeRevision = () => revision;
+export function subscribeProductModeChange(listener) {
+  productListeners.add(listener);
+  return () => productListeners.delete(listener);
+}
+function changed() {
+  revision++;
+  for (const listener of [...productListeners]) { try { listener(); } catch {} }
+}
+export function peekProductMode(accessToken) {
+  return current.mode === "REAL" && current.accessToken === accessToken ? "REAL" : "PRACTICE";
+}
 
 export function subscribePracticeSelection(listener) {
   if (typeof listener !== "function") {
@@ -25,6 +39,7 @@ export function clearProductMode() {
     mode: "PRACTICE",
     accessToken: null
   };
+  changed();
 }
 
 export function selectProductMode(mode, accessToken = null) {
@@ -42,6 +57,7 @@ export function selectProductMode(mode, accessToken = null) {
       accessToken
     };
 
+    changed();
     return "REAL";
   }
 

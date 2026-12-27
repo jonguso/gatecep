@@ -1,3 +1,5 @@
+import { useMarketProductContext } from "../src/features/auth/hooks/useMarketProductContext";
+import { loadMarketPracticeContext } from "../src/features/investor/marketPracticeContext";
 import { persistentPracticeOmsEnabled } from "../src/services/trade/practiceOmsFrontendAdapter";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -72,7 +74,12 @@ function validSession(context, token) {
   return !!context && !!token && token === context.token && readProductMode(token) === context.product && (context.product !== "REAL" || (!!context.grant && readRealGrant(token) === context.grant));
 }
 export default function Trade() {
-  const {mode}=useLocalSearchParams();
+  const marketContext = useMarketProductContext();
+  const { productScope } = useLocalSearchParams();
+  return <ScopedTrade key={marketContext.key + ":" + String(productScope || "")} marketContext={marketContext}/>;
+}
+function ScopedTrade({marketContext}) {
+  const {mode, productScope}=useLocalSearchParams();
   const [context,setContext]=useState(null);
   const [error,setError]=useState("");
   const [accessIssue,setAccessIssue]=useState(null);
@@ -86,6 +93,11 @@ export default function Trade() {
         if(!active) return;
         const product=readProductMode(token);
         const grant=product==="REAL"?readRealGrant(token):null;
+        if(!marketContext.isCurrent(token)) return;
+        if(token && ((productScope && (productScope !== product || !["PRACTICE","REAL"].includes(productScope))) || (String(mode||"").toUpperCase()==="PRACTICE" && product!=="PRACTICE"))) {
+          identity=null;setContext(null);setAccessIssue(null);
+          setError("Product context changed. Return to Markets and open a new trade review.");return;
+        }
         if(!token || (product==="REAL" && !grant) || (product!=="REAL" && String(mode||"").toUpperCase()==="AVERAGE_COST")) {
           identity=null;setContext(null);
           setAccessIssue(!token ? "SIGN_IN" : product==="REAL" ? "REAL_EXPIRED" : "REAL_REQUIRED");
@@ -105,7 +117,7 @@ export default function Trade() {
           next.fifoHistory=await loadCanonicalFifoEvidence().catch(()=>null);
         }
         const current=await getStoredAccessToken();
-        if(!active || !validSession(next,current)) return;
+        if(!active || !marketContext.isCurrent() || !validSession(next,current)) return;
         identity=next;setContext(next);
         clearTimeout(expiryTimer);
         if(product==="REAL") expiryTimer=setTimeout(()=>{identity=null;if(active){setContext(null);setAccessIssue("REAL_EXPIRED");setError("REAL access expired. Reauthenticate to continue.");}},Math.max(0,getRealGrantExpiry(token)-Date.now()));
@@ -113,7 +125,7 @@ export default function Trade() {
     };
     void refresh();const timer=setInterval(refresh,500);
     return()=>{active=false;clearInterval(timer);clearTimeout(expiryTimer);setContext(null);};
-  },[mode]));
+  },[mode, productScope, marketContext.key]));
   if(!context || !validSession(context,context.token)) {
     if (accessIssue) {
       const signIn = accessIssue === "SIGN_IN";
@@ -156,11 +168,11 @@ export default function Trade() {
     }
     return <View style={{padding:24}}><InvestorTopChromeHeader><Text>Trading</Text></InvestorTopChromeHeader><Text style={{color:"#94a3b8"}}>{error||"Loading authorized trading context…"}</Text></View>;
   }
-  return <TradeTicket key={context.product} context={context}/>;
+  return <TradeTicket key={context.product} context={{...context, marketContext}}/>;
 }
 function TradeTicket({context}) {
   const requireSession=async(product)=>{
-    if(context.product!==product || !validSession(context,await getStoredAccessToken())) throw Error("TRADING_SESSION_CHANGED");
+    if(!context.marketContext.isCurrent() || context.product!==product || !validSession(context,await getStoredAccessToken())) throw Error("TRADING_SESSION_CHANGED");
   };
   const { width: tradeViewportWidth } = useWindowDimensions();
 
@@ -327,8 +339,7 @@ function TradeTicket({context}) {
     if (averageCostMode) return;
     try {
       await requireSession("PRACTICE");
-      const practiceRaw=await userGetItem("practicePortfolio");
-      const practice=practiceRaw?JSON.parse(practiceRaw):{};
+      const practice=await loadMarketPracticeContext(context.marketContext.isCurrent);
       const execution=await loadBasketExecution();
       await requireSession("PRACTICE");
       setPortfolio(Array.isArray(practice.holdings)?practice.holdings:[]);

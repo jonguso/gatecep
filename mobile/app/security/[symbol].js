@@ -11,12 +11,16 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
-import ActiveUserBanner from "../../src/components/ActiveUserBanner";
+import { useMarketProductContext } from "../../src/features/auth/hooks/useMarketProductContext";
+import { marketTradeParams } from "../../src/features/auth/marketProductContext";
+import { loadMarketPracticeContext } from "../../src/features/investor/marketPracticeContext";
+import { clearRealGrant } from "../../src/features/auth/realGrantSession.uat01j3";
+import { selectProductMode } from "../../src/features/auth/realProductModeSession.uat01k1";
+import { getRealPortfolio } from "../../src/features/portfolio/api/realReadOnlyApi.uat01j3";
 import CompanyLogo from "../../src/components/markets/CompanyLogo";
 import useMarketData from "../../src/services/markets/useMarketData";
 import {
-  aggregateUnifiedHoldingsBySymbol,
-  loadUnifiedPortfolioRuntime
+  aggregateUnifiedHoldingsBySymbol
 } from "../../src/portfolio/unifiedPortfolioApi";
 import MarketDepthModal from "../../src/components/markets/MarketDepthModal";
 import { useAuth } from "../../src/features/auth/hooks/useAuth";
@@ -28,6 +32,14 @@ import { canonicalSecuritySymbol } from "../../src/features/trading/securityIden
 import { findCurrentNseSecurity } from "../../src/utils/nseSecurityMaster";
 
 export default function SecurityDetail() {
+  const context = useMarketProductContext();
+  const { symbol } = useLocalSearchParams();
+  return <ScopedSecurityDetail key={context.key + ":" + String(symbol)} context={context}/>;
+}
+function ScopedSecurityDetail({context}) {
+  const real = context.scope === "REAL";
+  const practice = context.scope === "PRACTICE";
+  const unlocked = real || practice;
   const { symbol } = useLocalSearchParams();
   const { width: windowWidth } = useWindowDimensions();
   const { accessToken } = useAuth();
@@ -45,6 +57,7 @@ export default function SecurityDetail() {
   const fundamentals = currentResearch?.publication ?? null;
   const screening = currentResearch?.screening ?? null;
   const [realHoldings, setRealHoldings] = useState([]);
+  const [positionStatus, setPositionStatus] = useState("LOADING");
   const [marketDepthOpen, setMarketDepthOpen] = useState(false);
 
   useFocusEffect(
@@ -54,13 +67,14 @@ export default function SecurityDetail() {
       const timer = setTimeout(() => controller.abort(), 12000);
       setResearch(null);
       setRealHoldings([]);
-      if (accessToken && researchSymbol) {
+      setPositionStatus("LOADING");
+      if (unlocked && accessToken && researchSymbol) {
         Promise.allSettled([
           loadPublishedFundamental({ accessToken, symbol: researchSymbol, signal: controller.signal }),
           loadBoardScreening({ accessToken, symbol: researchSymbol, signal: controller.signal })
         ]).then(([publication, board]) => {
           clearTimeout(timer);
-          if (!active) return;
+          if (!active || !context.isCurrent()) return;
           // Authentication failures are not evidence that a publication is absent.
           if ([publication, board].some(item => item.status === "rejected" && [401, 403].includes(item.reason?.status))) {
             setResearch({ accessToken, symbol: researchSymbol, publicationStatus: "UNAVAILABLE", publication: null, screening: null });
@@ -74,13 +88,19 @@ export default function SecurityDetail() {
           });
         });
       }
-      loadUnifiedPortfolioRuntime({ broker: "ALL" })
-        .then((runtime) => {
-          if (active) setRealHoldings(Array.isArray(runtime?.holdings) ? runtime.holdings : []);
-        })
-        .catch(() => { if (active) setRealHoldings([]); });
+      if (unlocked && context.isCurrent()) {
+        const request = real ? getRealPortfolio({ broker: "ALL" }) : loadMarketPracticeContext(context.isCurrent);
+        request.then((runtime) => {
+          if (!active || !context.isCurrent()) return;
+          if (!Array.isArray(runtime?.holdings)) throw Error("Position unavailable");
+          setRealHoldings(runtime.holdings);
+          setPositionStatus("READY");
+        }).catch(() => {
+          if (active && context.isCurrent()) { setRealHoldings([]); setPositionStatus("UNAVAILABLE"); }
+        });
+      }
       return () => { active = false; clearTimeout(timer); controller.abort(); };
-    }, [accessToken, targetSymbol, researchSymbol])
+    }, [accessToken, targetSymbol, researchSymbol, context.key])
   );
 
   const security = useMemo(() => {
@@ -104,17 +124,17 @@ export default function SecurityDetail() {
 
   const realHolding = useMemo(() => {
     return (
-      aggregateUnifiedHoldingsBySymbol(realHoldings).find(
+      aggregateUnifiedHoldingsBySymbol(realHoldings.map(row => ({...row, symbol: canonicalSecuritySymbol(row.symbol)}))).find(
         (item) =>
           String(item?.symbol || "")
             .trim()
-            .toUpperCase() === targetSymbol
+            .toUpperCase() === canonicalSecuritySymbol(targetSymbol)
       ) || null
     );
   }, [realHoldings, targetSymbol]);
 
   const realQuantity = Number(realHolding?.quantity || 0);
-  const ownsSecurity = realQuantity > 0;
+  const ownsSecurity = unlocked && positionStatus === "READY" && realQuantity > 0;
 
   const realAverageCost = Number(
     realHolding?.averagePrice ??
@@ -133,11 +153,9 @@ export default function SecurityDetail() {
     brokerMarketValue !== "" &&
     Number.isFinite(Number(brokerMarketValue));
 
-  const realMarketValue = hasBrokerMarketValue
-    ? Number(brokerMarketValue)
-    : hasVerifiedPrice
-      ? realQuantity * verifiedPrice
-      : null;
+  const realMarketValue = hasVerifiedPrice
+    ? realQuantity * verifiedPrice
+    : real && hasBrokerMarketValue && Number(brokerMarketValue)>0 ? Number(brokerMarketValue) : null;
 
   const education = useMemo(() => buildSecurityEducationModel(security || {}, fundamentals), [security, fundamentals]);
   const price = hasVerifiedPrice ? verifiedPrice : null;
@@ -208,7 +226,7 @@ export default function SecurityDetail() {
         {lastUpdated ? new Date(lastUpdated).toLocaleString() : "N/A"}
       </Text>
 
-      <ActiveUserBanner />
+      <Text style={styles.positionEvidence}>{real ? "REAL • Broker-evidenced portfolio" : practice ? "PRACTICE • GateCEP Demo Broker (GDB)" : context.scope === "REAL_LOCKED" ? "REAL • Access locked" : "Sign in for portfolio context"}</Text>
 
       <View style={styles.priceCard}>
         <Text style={styles.price}>
@@ -242,9 +260,11 @@ export default function SecurityDetail() {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Your REAL Position</Text>
-
-        {ownsSecurity ? (
+        <Text style={styles.cardTitle}>{real ? "Your REAL Position" : practice ? "Your Practice Position" : "Portfolio access"}</Text>
+        {!unlocked ? <><Text style={styles.body}>{context.scope === "REAL_LOCKED" ? "REAL access expired. Reauthenticate to view holdings." : "Sign in to see your portfolio."}</Text>
+          <Pressable style={styles.secondary} onPress={() => router.push(context.scope === "REAL_LOCKED" ? "/real-password-reauth" : "/")}><Text style={styles.secondaryText}>{context.scope === "REAL_LOCKED" ? "Reauthenticate REAL" : "Sign in"}</Text></Pressable>{context.scope === "REAL_LOCKED" ? <Pressable style={styles.secondary} onPress={() => {clearRealGrant();selectProductMode("PRACTICE");router.replace("/(tabs)/dashboard");}}><Text style={styles.secondaryText}>Return to Practice</Text></Pressable> : null}</>
+        : positionStatus !== "READY" ? <Text style={styles.body}>{positionStatus === "LOADING" ? "Loading authorized position…" : "Position unavailable. Return to Markets and reopen to try again."}</Text>
+        : ownsSecurity ? (
           <>
             <MetricLine
               label="Shares owned"
@@ -270,17 +290,17 @@ export default function SecurityDetail() {
             />
 
             <Text style={styles.positionEvidence}>
-              REAL READ-ONLY | Broker-evidenced portfolio
+              {real ? "REAL READ-ONLY | Broker-evidenced portfolio" : "PRACTICE | Virtual holdings"}
             </Text>
           </>
         ) : (
           <>
             <Text style={styles.body}>
-              You do not currently own {targetSymbol} in the verified REAL portfolio.
+              You do not currently own {targetSymbol} in your {real ? "verified REAL" : "Practice"} portfolio.
             </Text>
 
             <Text style={styles.positionEvidence}>
-              REAL READ-ONLY | No sellable position
+              {real ? "REAL READ-ONLY | No verified position" : "PRACTICE | No virtual position"}
             </Text>
           </>
         )}
@@ -289,7 +309,7 @@ export default function SecurityDetail() {
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Security Research</Text>
         <Text style={styles.body}>
-          {currentResearch?.publicationStatus === "PUBLISHED"
+          {!unlocked ? "Sign in or reauthenticate to load research." : currentResearch?.publicationStatus === "PUBLISHED"
             ? "Published company fundamentals available. Coach G reviews their evidence before assigning a rating."
             : currentResearch?.publicationStatus === "NOT_PUBLISHED"
               ? "No approved company financial publication is available."
@@ -318,16 +338,16 @@ export default function SecurityDetail() {
           </>
         ) : null}
         <Pressable
-          disabled={!accessToken || !researchSymbol}
+          disabled={!unlocked || !accessToken || !researchSymbol}
           style={styles.secondary}
-          onPress={() => requestFloatingCoachGOpen({
+          onPress={() => context.isCurrent() && unlocked && requestFloatingCoachGOpen({
             source: "SECURITY_ANALYSIS",
             question: `Should I buy ${researchSymbol}?`
           })}
         >
           <Text style={styles.secondaryText}>Ask Coach G about {researchSymbol || targetSymbol}</Text>
         </Pressable>
-        <Text style={styles.muted}>Uses the same Coach G decision engine as the floating assistant, with your REAL portfolio and Investor DNA when authorized.</Text>
+        <Text style={styles.muted}>{real ? "Uses authorized REAL holdings and Investor DNA." : practice ? "Uses Practice context only; no REAL holdings or DNA." : "Personal guidance is locked."}</Text>
       </View>
 
       <Pressable
@@ -340,7 +360,7 @@ export default function SecurityDetail() {
         </Text>
       </Pressable>
 
-      {ownsSecurity ? (
+      {real && ownsSecurity ? (
         <Pressable
           style={styles.companyDetailsButton}
           onPress={() =>
@@ -395,7 +415,7 @@ export default function SecurityDetail() {
       />
       </ScrollView>
 
-      <View style={styles.decisionDock}>
+      {unlocked ? <View style={styles.decisionDock}>
         <View
           style={[
             styles.decisionDockInner,
@@ -403,19 +423,14 @@ export default function SecurityDetail() {
           ]}
         >
           <Pressable
+            disabled={!context.isCurrent()}
             style={styles.buyButton}
-            onPress={() =>
-              router.push({
-                pathname: "/trade",
-                params: {
-                  symbol: targetSymbol,
-                  side: "BUY",
-                  mode: "AVERAGE_COST"
-                }
-              })
-            }
+            onPress={() => {
+              if (!context.isCurrent()) return;
+              router.push({pathname: "/trade", params: marketTradeParams(context.scope, targetSymbol, "BUY")});
+            }}
           >
-            <Text style={styles.decisionButtonText}>BUY</Text>
+            <Text style={styles.decisionButtonText}>{real ? "REVIEW BUY" : "PRACTICE BUY"}</Text>
           </Pressable>
 
           <Pressable
@@ -425,15 +440,11 @@ export default function SecurityDetail() {
               !ownsSecurity && styles.sellButtonDisabled
             ]}
             onPress={() => {
-              if (!ownsSecurity) return;
+              if (!ownsSecurity || !context.isCurrent()) return;
 
               router.push({
                 pathname: "/trade",
-                params: {
-                  symbol: targetSymbol,
-                  side: "SELL",
-                  mode: "AVERAGE_COST"
-                }
+                params: marketTradeParams(context.scope, targetSymbol, "SELL")
               });
             }}
           >
@@ -443,17 +454,17 @@ export default function SecurityDetail() {
                 !ownsSecurity && styles.sellButtonDisabledText
               ]}
             >
-              SELL
+              {real ? "REVIEW SELL" : "PRACTICE SELL"}
             </Text>
           </Pressable>
         </View>
 
         {!ownsSecurity ? (
           <Text style={styles.sellGuardDock}>
-            SELL unavailable - no verified REAL position is owned.
+            {positionStatus !== "READY" ? "SELL unavailable — position not established." : real ? "SELL review unavailable — no verified REAL position." : "Practice SELL unavailable — no virtual position."}
           </Text>
         ) : null}
-      </View>
+      </View> : null}
     </View>
   );
 }

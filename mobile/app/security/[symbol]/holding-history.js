@@ -31,7 +31,14 @@ import {
   buildAccountAwareFifoLedger
 } from "../../../src/features/trading/accountAwareFifoLedgerService";
 
+import { useMarketProductContext } from "../../../src/features/auth/hooks/useMarketProductContext";
 export default function SecurityHoldingHistory() {
+  const context = useMarketProductContext();
+  const { symbol } = useLocalSearchParams();
+  if (context.scope !== "REAL") return <View style={styles.center}><Text style={{color:"white"}}>REAL holding history is locked or unavailable in Practice.</Text><Pressable onPress={() => router.back()}><Text style={{color:"#67e8f9",padding:16}}>Go back</Text></Pressable></View>;
+  return <AuthorizedHoldingHistory key={context.key + ":" + String(symbol)} context={context}/>;
+}
+function AuthorizedHoldingHistory({context}) {
   const { symbol } = useLocalSearchParams();
 
   const targetSymbol =
@@ -57,7 +64,7 @@ export default function SecurityHoldingHistory() {
 
       loadCanonicalFifoContext()
         .then((evidence) => {
-          if (!active) return;
+          if (!active || !context.isCurrent()) return;
 
           setHoldings(
             Array.isArray(evidence?.holdings)
@@ -73,7 +80,7 @@ export default function SecurityHoldingHistory() {
           setAuthorityAccountKeys(evidence.accountKeys);
         })
         .catch((error) => {
-          if (!active) return;
+          if (!active || !context.isCurrent()) return;
 
           setHoldings([]);
           setTransactions([]);
@@ -81,7 +88,7 @@ export default function SecurityHoldingHistory() {
           setError(error?.message || "Authorized REAL evidence unavailable.");
         })
         .finally(() => {
-          if (active) {
+          if (active && context.isCurrent()) {
             setLoading(false);
           }
         });
@@ -89,7 +96,7 @@ export default function SecurityHoldingHistory() {
       return () => {
         active = false;
       };
-    }, [targetSymbol])
+    }, [targetSymbol, context.key])
   );
 
   const holding = useMemo(() => {

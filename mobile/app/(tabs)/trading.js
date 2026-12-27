@@ -4,7 +4,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View, Modal, TextInput,
   useWindowDimensions
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import ActiveUserBanner from "../../src/components/ActiveUserBanner";
+import { useMarketProductContext } from "../../src/features/auth/hooks/useMarketProductContext";
+import { loadMarketPracticeContext } from "../../src/features/investor/marketPracticeContext";
 import { getStoredAccessToken } from "../../src/features/auth/storage/authStorage";
 import { readProductMode } from "../../src/features/auth/realProductModeSession.uat01k1";
 import { readRealGrant, getRealGrantExpiry } from "../../src/features/auth/realGrantSession.uat01j3";
@@ -185,7 +186,7 @@ function DecisionLabHome({ data, entryParams, product, sessionValid }) {
   function continueSimulation() {
     if (!sessionValid()) return;
     if (securityQuery.trim() && !selectedSecurity) { setSecurityPickerError("Select a listed NSE security first."); return; }
-    const p={mode:simulationMode,side:ideaSide,decisionLab:"1",decisionSource:ideaSource};
+    const p={productScope:product,mode:simulationMode,side:ideaSide,decisionLab:"1",decisionSource:ideaSource};
     if(ideaSymbol.trim()) p.symbol=ideaSymbol.trim().toUpperCase();
     if(ideaAmount) p.decisionAmount=ideaAmount;
     if(ideaReason) p.decisionReason=ideaReason;
@@ -253,9 +254,9 @@ function DecisionLabHome({ data, entryParams, product, sessionValid }) {
         <Text style={ui.cardTitle}>{accommodation?.isSell ? "Ways Coach G can use the released cash" : "Ways Coach G can accommodate the idea"}</Text>
         {buildAlternativeComparison({analysis:accommodation}).map(option=><View key={option.id} style={ui.option}><Text style={ui.optionTitle}>{option.label}</Text><Text style={ui.body}>{option.description}</Text>{option.bankOrSectorWeight!==null&&option.bankOrSectorWeight!==undefined?<Text style={ui.metric}>{accommodation.sector} exposure: {option.bankOrSectorWeight}%</Text>:null}</View>)}
         <Text style={[ui.body,{marginTop:12,fontWeight:"900"}]}>Which direction would you like me to examine more closely?</Text>
-        {!accommodation.isSell ? (accommodation.rotationCandidates.length ? <><Text style={ui.note}>Same-sector funding candidates come from your current holdings. Coach G will not choose one for you.</Text>{accommodation.rotationCandidates.slice(0,4).map(x=><Pressable key={x.symbol} style={ui.link} onPress={()=>router.push({pathname:"/trade",params:{mode:simulationMode,side:"SELL",symbol:x.symbol,decisionLab:"1",decisionSource:"ACCOMMODATE_SECURITY",fundTarget:accommodation.symbol,proposedAmount:String(accommodation.amount)}})}><Text style={ui.linkText}>Explore reducing {x.symbol} → fund {accommodation.symbol}</Text></Pressable>)}</> : <Text style={ui.note}>No current holding in {accommodation.sector} can be offered as a rotation candidate.</Text>) : <Text style={ui.note}>Detailed realized proceeds, remaining WAP and realized gain/loss are confirmed in the detailed SELL simulation using the existing FIFO evidence. This preliminary conversation does not invent those values.</Text>}
+        {!accommodation.isSell ? (accommodation.rotationCandidates.length ? <><Text style={ui.note}>Same-sector funding candidates come from your current holdings. Coach G will not choose one for you.</Text>{accommodation.rotationCandidates.slice(0,4).map(x=><Pressable key={x.symbol} style={ui.link} onPress={()=>sessionValid() && router.push({pathname:"/trade",params:{productScope:product,mode:simulationMode,side:"SELL",symbol:x.symbol,decisionLab:"1",decisionSource:"ACCOMMODATE_SECURITY",fundTarget:accommodation.symbol,proposedAmount:String(accommodation.amount)}})}><Text style={ui.linkText}>Explore reducing {x.symbol} → fund {accommodation.symbol}</Text></Pressable>)}</> : <Text style={ui.note}>No current holding in {accommodation.sector} can be offered as a rotation candidate.</Text>) : <Text style={ui.note}>Detailed realized proceeds, remaining WAP and realized gain/loss are confirmed in the detailed SELL simulation using the existing FIFO evidence. This preliminary conversation does not invent those values.</Text>}
         {accommodation.underweightEvidenceAvailable ? accommodation.underweightSectors.slice(0,3).map(x=><View key={x.sector} style={ui.option}><Text style={ui.optionTitle}>Explore {x.sector}</Text><Text style={ui.body}>Current {x.currentWeight}% vs saved target {x.targetWeight}% • gap {x.gap}%.</Text></View>) : <Text style={ui.note}>Saved sector-target evidence is not available in this Trading payload, so Coach G will not invent an “underweight” sector.</Text>}
-        {!accommodation.isSell ? <Pressable style={ui.link} onPress={()=>router.push({pathname:"/trade",params:{mode:simulationMode,side:ideaSide,decisionLab:"1",decisionSource:"REDUCED_AMOUNT",symbol:accommodation.symbol,decisionAmount:String(Math.min(accommodation.amount, accommodation.sectorImpact.maxAdditionalBeforeSectorGuard || accommodation.amount))}})}><Text style={ui.linkText}>Test a smaller {accommodation.symbol} amount</Text></Pressable> : null}
+        {!accommodation.isSell ? <Pressable style={ui.link} onPress={()=>sessionValid() && router.push({pathname:"/trade",params:{productScope:product,mode:simulationMode,side:ideaSide,decisionLab:"1",decisionSource:"REDUCED_AMOUNT",symbol:accommodation.symbol,decisionAmount:String(Math.min(accommodation.amount, accommodation.sectorImpact.maxAdditionalBeforeSectorGuard || accommodation.amount))}})}><Text style={ui.linkText}>Test a smaller {accommodation.symbol} amount</Text></Pressable> : null}
       </View> : null}
       <View style={ui.actions}><Pressable style={ui.secondary} onPress={()=>setConversationOpen(false)}><Text style={ui.secondaryText}>Close</Text></Pressable>{["PRACTICE", "REAL"].includes(product) ? <Pressable style={ui.secondary} onPress={discussDecisionWithCoach}><Text style={ui.secondaryText}>{coachTurn ? "Continue discussion with Coach G" : "Discuss with Coach G"}</Text></Pressable> : null}{(!recoveryRecommendationEntry || recoveryOwnWhatIf) ? <Pressable style={ui.primary} onPress={continueSimulation}><Text style={ui.primaryText}>Continue directly to simulation</Text></Pressable> : null}</View>
     </ScrollView></View></Modal>
@@ -264,6 +265,10 @@ function DecisionLabHome({ data, entryParams, product, sessionValid }) {
 
 // PC-030M20AV3D RESPONSIVE CALIBRATION
 export default function Trading() {
+  const marketContext = useMarketProductContext();
+  return <ScopedTrading key={marketContext.key} marketContext={marketContext}/>;
+}
+function ScopedTrading({marketContext}) {
   const { width: av3dWidth } = useWindowDimensions();
   const entryParams=useLocalSearchParams();
   const [context,setContext]=useState(null);
@@ -277,7 +282,7 @@ export default function Trading() {
       busy=true;
       try {
         const token=await getStoredAccessToken();
-        if(!active) return;
+        if(!active || !marketContext.isCurrent(token)) return;
         if(!token) {invalidate(); setError("Sign in to access Trading."); return;}
         const product=readProductMode(token);
         const grant=product === "REAL" ? readRealGrant(token) : null;
@@ -294,12 +299,10 @@ export default function Trading() {
           const holdings=quotes ? overlayCanonicalNseQuotes(portfolio.holdings,quotes).holdings : portfolio.holdings;
           data={holdings,availableCash:portfolio.availableCash};
         } else {
-          const raw=await userGetItem("practicePortfolio");
-          const practice=raw ? JSON.parse(raw) : null;
-          data=practice ? {holdings:practice.holdings,availableCash:practice.availableCash} : null;
+          data=await loadMarketPracticeContext(marketContext.isCurrent);
         }
         const currentToken=await getStoredAccessToken();
-        if(!active || currentToken!==token || readProductMode(token)!==product || (product === "REAL" && readRealGrant(token)!==grant)) return;
+        if(!active || !marketContext.isCurrent() || currentToken!==token || readProductMode(token)!==product || (product === "REAL" && readRealGrant(token)!==grant)) return;
         identity=next;
         clearTimeout(expiryTimer);
         if(expiry) expiryTimer=setTimeout(()=>{invalidate(); if(active) setError("REAL access expired. Log in to REAL again.");},Math.max(0,expiry-Date.now()));
@@ -310,8 +313,8 @@ export default function Trading() {
     void refresh();
     const timer=setInterval(refresh,500);
     return ()=>{active=false;clearInterval(timer);clearTimeout(expiryTimer);};
-  },[]));
-  const sessionValid=()=>!!context && readProductMode(context.token)===context.product && (context.product!=="REAL" || readRealGrant(context.token)===context.grant);
+  },[marketContext.key]));
+  const sessionValid=()=>marketContext.isCurrent() && !!context && readProductMode(context.token)===context.product && (context.product!=="REAL" || readRealGrant(context.token)===context.grant);
   return <ScrollView style={s.screen} contentContainerStyle={[
       s.content,
       av3dWidth >= 720 && { width: "100%", maxWidth: 960, alignSelf: "center" },
@@ -325,7 +328,7 @@ export default function Trading() {
       </View>
     </InvestorTopChromeHeader>
           {/* PC-030M20AQ3 UI consolidation — account context first; legacy broker evidence UI removed. */}
-      <ActiveUserBanner />
+      <Text style={s.body}>{marketContext.scope==="REAL" ? "REAL • Read-only broker portfolio" : marketContext.scope==="PRACTICE" ? "PRACTICE • GateCEP Demo Broker (GDB)" : "Portfolio access locked"}</Text>
 
       {context && sessionValid() ? <DecisionLabHome key={context.product + ":" + (context.expiry || "practice")} data={context.data} entryParams={entryParams} product={context.product} sessionValid={sessionValid} /> : <Text style={s.body}>{error || "Loading authorized portfolio context…"}</Text>}
 
