@@ -43,8 +43,8 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
       report=buildStockResearchReport({security:prepared.security,securities:[prepared.security,...verified],reportPolicy:{includeRawSources:false}});
     }
   }
-  // Screen-only data can explain why research is unavailable. It cannot change
-  // rating, confidence, pricing, quantities, or the canonical research report.
+  // A separate AIB-AXYS screen is allowed only when no approved publication exists.
+  // Never substitute it for contradictory or unusable approved issuer evidence.
   let screening=null;
   if(!["ETF","REIT"].includes(security.sector)&&!prepared?.valid&&typeof loadBoardScreening==="function"){
     await assertCurrent();
@@ -52,7 +52,7 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
     try{
       const s=await loadBoardScreening({accessToken:admission.token,symbol:security.symbol,signal:controller.signal});
       if(s?.symbol===security.symbol&&s.scope==="SCREENING_ONLY"&&s.ratingEligible===false)
-        screening={symbol:s.symbol,source:s.source,sourceNoteDate:s.sourceNoteDate,metricsAsOf:s.metricsAsOf??null,inputDateStatus:s.inputDateStatus};
+        screening=s;
     }catch(error){if([401,403].includes(error?.status))throw error;}
     finally{clearTimeout(timer);}
     await assertCurrent();
@@ -65,9 +65,12 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
      JSON.stringify(dna.investorDNA)!==JSON.stringify(dnaNow.investorDNA)||
      config.profileCode!==configNow.profileCode||JSON.stringify(config.limits)!==JSON.stringify(configNow.limits))
     throw Error("REAL portfolio or investor risk evidence changed. Please ask again.");
-  const result=buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId:admission.ownerId,now,researchStatus:prepared?.reason??null});
+  const result=buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId:admission.ownerId,now,researchStatus:prepared?.reason??null,screening});
   await assertCurrent();
-  if(screening&&result.recommendation==="NOT RATED"){
+  if(result.brokerResearch){
+    result.answer="AIB-AXYS research-based screen (limited confidence; not an approved filing). "+result.answer;
+  }
+  if(screening&&result.recommendation==="NOT RATED"&&!result.brokerResearch){
     result.answer+=" "+(screening.source==="AIB-AXYS"?"AIB-AXYS screening data"+(screening.sourceNoteDate?" (source note "+screening.sourceNoteDate+")":""):"NSE board screening data")+" is available, but "+(screening.inputDateStatus==="DATED"?"the financial reporting period is not verified.":"the financial input dates or reporting period are not verified.");
   }
   return {result,admission};

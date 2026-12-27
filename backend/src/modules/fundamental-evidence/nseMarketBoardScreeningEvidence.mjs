@@ -30,6 +30,24 @@ function axysNoteDate(snapshot,received){
  const value=m[3]+"-"+month+"-"+m[1].padStart(2,"0");
  const t=dateOnly(value);return t!==null&&t<=received?value:null;
 }
+// Exact dated reference in the existing Market Board app.js, not a newly
+// collected yield. No silent refresh of its date. An explicit invalid feed
+// benchmark does not fall back to the reference.
+const BOARD_REFERENCE={ifb:12.45,asOf:"2026-10-22",origin:"BOARD_DATED_REFERENCE"};
+function benchmarkFor(snapshot,received,now){
+ const raw=snapshot.riskFree;
+ const absent=!Object.prototype.hasOwnProperty.call(snapshot,"riskFree");
+ if(!absent&&(raw===null||typeof raw!=="object"||Array.isArray(raw)))return null;
+ const value=absent?BOARD_REFERENCE:raw;
+ let asOf=value.asOf;
+ if(typeof asOf==="string"&&/^\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4}$/.test(asOf)){
+  const [d,m,y]=asOf.split(" ");
+  asOf=y+"-"+String(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].indexOf(m)+1).padStart(2,"0")+"-"+d.padStart(2,"0");
+ }
+ const t=dateOnly(asOf), ifb=number(value.ifb);
+ if(t===null||t>received||t>now||ifb===null||ifb<=0||ifb>100)return null;
+ return {ifb,asOf,origin:absent?BOARD_REFERENCE.origin:"BOARD_SNAPSHOT",equityRiskPremium:5.5};
+}
 const safeguards=Object.freeze({scope:"SCREENING_ONLY",approvedFiling:false,financialPeriodVerified:false,
   valuationEligible:false,ratingEligible:false,mayWritePortfolio:false});
 export function normalizeNseMarketBoardScreeningEvidence(snapshot,{now=Date.now()}={}){
@@ -38,6 +56,7 @@ export function normalizeNseMarketBoardScreeningEvidence(snapshot,{now=Date.now(
  if(!Number.isFinite(now)||received===null||received>now+5*60000||now-received>7*day||
     !Array.isArray(snapshot?.stocks)||snapshot.stocks.length<1||snapshot.stocks.length>250)return unavailable("INVALID_OR_STALE_BOARD_SNAPSHOT");
  const rows=new Map(),duplicates=new Set();let unsupported=0;
+ const benchmark=benchmarkFor(snapshot,received,now);
  for(const item of snapshot.stocks){
   const rawSymbol=ticker(item?.symbol),security=master.get(rawSymbol);
   if(!security||["ETF","REIT"].includes(security.sector)||item.isEtf===true){unsupported++;continue;}
@@ -54,7 +73,8 @@ export function normalizeNseMarketBoardScreeningEvidence(snapshot,{now=Date.now(
   rows.set(security.symbol,{symbol:security.symbol,sourceSymbol:rawSymbol,sector:security.sector,source,sourceNoteDate:source==="axys"?axysNoteDate(snapshot,received):null,
     metricsAsOf:validDate?item.metricsAsOf:null,inputDateStatus:!validDate?"MISSING_OR_INVALID":now-inputTime>550*day?"OLDER_THAN_550_DAYS":"DATED",
     boardPriceDate:dateOnly(item.priceDate)!==null&&dateOnly(item.priceDate)<=received?item.priceDate:null,
-    boardPriceFlagged:item.stale!==false,metrics,financialPeriodEnd:null,approvedFiling:false,ratingEligible:false});
+    boardPriceFlagged:item.stale!==false,metrics,financialPeriodEnd:null,approvedFiling:false,ratingEligible:false,
+    brokerResearch:source==="axys"&&benchmark?{benchmark,inputDateState:item.metricsAsOf==null?"ABSENT":validDate?"VALID":"INVALID"}:null});
  }
  for(const s of duplicates)rows.delete(s);
  return {status:rows.size?"SCREENING_ONLY":"UNAVAILABLE",source:BOARD_URL,snapshotFetchedAt:new Date(received).toISOString(),

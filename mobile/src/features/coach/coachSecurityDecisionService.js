@@ -82,6 +82,44 @@ export function evaluatePublishedMarketRating({prepared,report,quotes}={}) {
   return null;
 }
 
+// The Market Board's published opportunity-cost screen is conditional research,
+// not an AIB-AXYS trade recommendation or issuer filing. The quote always comes
+// from the separately verified NSE authority. No financial period is inferred.
+export function evaluateBrokerResearchScreen({screening,security,price,marketDate,now}={}){
+ const s=screening,b=s?.brokerResearch?.benchmark,m=s?.metrics;
+ const exactDate=v=>{
+  if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))return null;
+  const t=Date.parse(v);return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===v?t:null;
+ };
+ const snapshot=Date.parse(s?.snapshotFetchedAt),note=exactDate(s?.sourceNoteDate),bench=exactDate(b?.asOf),
+  quoteDate=exactDate(marketDate),inputDate=exactDate(s?.metricsAsOf);
+ const finite=v=>typeof v==="number"&&Number.isFinite(v);
+ if(!security||["ETF","REIT"].includes(security.sector)||s?.symbol!==security.symbol||s.source!=="AIB-AXYS"||
+    s.scope!=="SCREENING_ONLY"||s.ratingEligible!==false||!Number.isFinite(now)||!Number.isFinite(snapshot)||
+    snapshot>now+300000||now-snapshot>7*day||note===null||note>snapshot||note>now||quoteDate===null||note>quoteDate||
+    bench===null||bench>snapshot||bench>now||bench>quoteDate||now-bench>120*day||
+    !["BOARD_DATED_REFERENCE","BOARD_SNAPSHOT"].includes(b?.origin)||!finite(b.ifb)||b.ifb<=0||b.ifb>100||b.equityRiskPremium!==5.5||
+    !["ABSENT","VALID"].includes(s.brokerResearch?.inputDateState)||
+    (s.brokerResearch.inputDateState==="ABSENT"&&s.metricsAsOf!==null)||
+    (s.brokerResearch.inputDateState==="VALID"&&(inputDate===null||inputDate>snapshot||inputDate>quoteDate||s.inputDateStatus!=="DATED"))||
+    !finite(price)||price<=0||!finite(m?.earningsPerShare)||m.earningsPerShare<=0||
+    !finite(m?.bookValuePerShare)||m.bookValuePerShare<=0)return null;
+ // Input coverage dates and the note date are disclosed, not substituted for a fiscal year.
+ // Existing board exclusions: EPS/price positive, P/E <=100, P/B <=50, yield <=40%.
+ const pe=price/m.earningsPerShare,pb=price/m.bookValuePerShare;
+ if(!finite(pe)||!finite(pb)||pe>100||pb>50)return null;
+ const yieldRaw=finite(m.dividendPerShare)&&m.dividendPerShare>=0?100*m.dividendPerShare/price:null;
+ const dividendYield=finite(yieldRaw)&&yieldRaw<=40?yieldRaw:null;
+ const earningsYield=100*m.earningsPerShare/price;
+ if(!finite(earningsYield))return null;
+ const rating=earningsYield>=b.ifb+b.equityRiskPremium?"STRONG BUY":earningsYield>=b.ifb?"HOLD":"SELL";
+ return {rating,confidence:null,confidenceLevel:"LIMITED",brokerResearch:{
+  source:"AIB-AXYS",sourceNoteDate:s.sourceNoteDate,metricsAsOf:s.metricsAsOf,financialPeriodVerified:false,
+  benchmark:{...b},quoteDate:marketDate,eps:m.earningsPerShare,bvps:m.bookValuePerShare,
+  dps:finite(m.dividendPerShare)&&m.dividendPerShare>=0?m.dividendPerShare:null,
+  pe,pb,dividendYield,earningsYield,method:"BOARD_EARNINGS_YIELD_SCREEN"}};
+}
+
 function canonicalRows(wealth) {
   if(wealth?.active!==true||wealth.sourceId!=="ALL"||wealth.safeguards?.practiceIncluded!==false||
      wealth.reconciliation?.balanced!==true||!Array.isArray(wealth.holdings)||!positive(wealth.holdingsValue)||
@@ -117,7 +155,7 @@ const pct=(a,b)=>b>0?a/b*100:null;
 
 // An aggregate-only scenario uses a clearly labeled 3% assumed cost allowance, not an account-specific fee quote.
 // Never treat aggregate broker cash as executable purchasing power. Account-specific fees/settlement remain in Trade.
-export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId,now=Date.now(),researchStatus=null}={}) {
+export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId,now=Date.now(),researchStatus=null,screening=null}={}) {
   const security=securityFor(intent?.symbol), symbol=security?.symbol;
   if(!security||!["BUY","SELL","REDUCE","HOLD"].includes(intent?.action))return notRated(null,"Specify one NSE security and action.");
   if((intent.shares!==null&&(!Number.isSafeInteger(intent.shares)||intent.shares<=0||intent.shares>1e9))||
@@ -125,13 +163,25 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
      (intent.shares!==null&&intent.budget!==null))return notRated(symbol,"Specify one valid hypothetical share quantity or KES budget.");
   const target=eligibleSecurityDecisionQuotes(quotes,security,now).find(x=>x.security.symbol===symbol);
   const price=target ? num(target.quote.price) : null;
-  const market=target&&prepared?.security?.symbol===symbol&&num(prepared?.quote?.price)===price&&
+  const publishedMarket=target&&prepared?.security?.symbol===symbol&&num(prepared?.quote?.price)===price&&
     text(prepared.quote?.quotedAt)===text(target.quote?.quotedAt)
     ?evaluatePublishedMarketRating({prepared,report,quotes}):null;
+  const market=publishedMarket??(target&&researchStatus==="PUBLICATION_NOT_FOUND"&&!prepared?.valid?
+    evaluateBrokerResearchScreen({screening,security,price,marketDate:quotes.marketDate,now}):null);
+  const broker=market?.brokerResearch??null;
+  const brokerEvidence=broker?[
+    "AIB-AXYS source note "+broker.sourceNoteDate+"; financial reporting period unverified"+(broker.metricsAsOf?"; input date "+broker.metricsAsOf: "; financial input date not supplied"),
+    "Verified NSE price "+broker.quoteDate+"; EPS "+money(broker.eps)+", BVPS "+money(broker.bvps)+
+      ", P/E "+broker.pe.toFixed(2)+"×, P/B "+broker.pb.toFixed(2)+"×, earnings yield "+percent(broker.earningsYield)+
+      ", dividend yield "+percent(broker.dividendYield),
+    "Dated IFB reference "+percent(broker.benchmark.ifb)+" ("+broker.benchmark.asOf+", "+(broker.benchmark.origin==="BOARD_DATED_REFERENCE"?"board reference":"market-board snapshot")+
+      "); equity risk premium "+broker.benchmark.equityRiskPremium+" percentage points. Static earnings yield, not a forecast."
+  ]:[];
   const ratingReason=market?"":!target?"A verified recent NSE price is unavailable. ":
     researchStatus==="PUBLICATION_NOT_FOUND"?"No approved fundamental publication is available for "+symbol+". ":
     "Verified fundamental evidence does not support a security rating. ";
-  const result={...notRated(symbol,""), marketRating:market?.rating??null, researchConfidence:market?.confidence??null};
+  const result={...notRated(symbol,""), marketRating:market?.rating??null, researchConfidence:market?.confidence??null,
+    researchConfidenceLevel:market?.confidenceLevel??null,brokerResearch:broker,evidence:brokerEvidence};
   const unavailable=message=>ratingReason+message;
   const rows=canonicalRows(wealth), limits=riskLimits(dna,config,ownerId);
   if(!rows||!limits)return {...result,answer:unavailable("Complete REAL portfolio and confirmed Investor DNA risk evidence is required for a personal assessment.")};
@@ -145,7 +195,7 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
   if(!buyAction&&!owned)return {...result,context,answer:unavailable("You do not currently hold "+symbol+". "+line())};
   if(holdAction) {
     const exceeds=current.security>limits.maximumSingleHoldingPercentage||current.sector>limits.maximumSectorPercentage||current.topThree>limits.maximumTopThreePercentage;
-    const rating=market?(market.rating==="SELL"||market.rating==="REDUCE"||exceeds?"REDUCE":market.rating==="HOLD"?"HOLD":null):null;
+    const rating=market?(market.rating==="SELL"||market.rating==="REDUCE"||exceeds?"REDUCE":(market.rating==="HOLD"||(broker&&market.rating==="STRONG BUY"))?"HOLD":null):null;
     return {...result,context,recommendation:rating??"NOT RATED",confidence:rating?market.confidence:null,
       answer:unavailable(line()+" "+(exceeds?"Current concentration exceeds the DNA or active risk limits.":rating==="REDUCE"?"Review reducing the existing position in light of market research.":rating==="HOLD"?"Market research supports holding within current concentration limits.":"Specify a purchase or sale size to assess the portfolio impact."))};
   }
@@ -189,5 +239,5 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
   return {...result,context:{...context,after,quantity,illustrative,modeledCost:buyAction?cost(quantity):null,concentrationLimitExceeded:violates},recommendation,
     confidence:recommendation==="NOT RATED"?null:market?.confidence??null,
     answer:reason+" "+(illustrative?"One-share illustration: ":quantity+" whole shares: ")+symbol+" "+percent(current.security)+" → "+percent(after.security)+"; "+security.sector+" "+percent(current.sector)+" → "+percent(after.sector)+"; top three "+percent(current.topThree)+" → "+percent(after.topThree)+". "+(buyAction?"Modeled cost "+money(cost(quantity))+" including a 3% assumed charge allowance; not a verified broker fee or executable account budget.":"Sale value "+money(gross)+" before broker charges; no sale is executed."),
-    evidence:[...(market?["Published filing period "+prepared.publication.periodEnd]:[]),"NSE quote "+quotes.marketDate, "Concentration limits: "+dna.investorDNA.riskProfile+" DNA and active REAL risk policy. Confidence measures market research evidence, not probability of gain or complete financial suitability."]};
+    evidence:[...brokerEvidence,...(publishedMarket?["Published filing period "+prepared.publication.periodEnd]:[]),"NSE quote "+quotes.marketDate, "Concentration limits: "+dna.investorDNA.riskProfile+" DNA and active REAL risk policy. Confidence measures market research evidence, not probability of gain or complete financial suitability."]};
 }
