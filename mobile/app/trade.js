@@ -21,7 +21,7 @@ import { readRealGrant, getRealGrantExpiry, clearRealGrant } from "../src/featur
 import { getRealPortfolio } from "../src/features/portfolio/api/realReadOnlyApi.uat01j3";
 import { loadCanonicalNseQuotes, overlayCanonicalNseQuotes } from "../src/services/markets/canonicalNseQuoteService";
 import useMarketData from "../src/services/markets/useMarketData";
-import { validateOrder } from "../src/utils/orderValidator";
+import { validateOrder, validateOrderForReview } from "../src/utils/orderValidator";
 import { userGetItem, userSetItem } from "../src/services/auth/userStorage";
 import { savePracticePortfolio } from "../src/features/investor/investorContextStore";
 import {
@@ -496,6 +496,15 @@ function TradeTicket({context}) {
   const practiceSellBlocked =
     practiceSellHoldingMissing ||
     practiceSellQuantityExceeded;
+
+  // Creating a draft or reopening the persistent OMS review does not spend
+  // cash. Keep the funding guard for the legacy immediate-fill path only.
+  const practiceBuyReviewOnly =
+    !averageCostMode && side === "BUY" &&
+    (persistentPracticeOmsEnabled() || !findCurrentPracticeExecutionOrder());
+  const practiceBuyCashBlocked =
+    !averageCostMode && side === "BUY" &&
+    !practiceBuyReviewOnly && estimate.remainingCash < 0;
 
   const hasSelectedSecurity = Boolean(
     canonicalSecuritySymbol(selectedStock.symbol || "")
@@ -977,17 +986,21 @@ function TradeTicket({context}) {
         return;
       }
 
-      if (!estimate.qty || estimate.qty <= 0) {
-        Alert.alert("Invalid Quantity", "Enter a valid quantity.");
+      if (!Number.isSafeInteger(estimate.qty) || estimate.qty <= 0) {
+        Alert.alert("Invalid Quantity", "Enter a valid whole-share quantity.");
         return;
       }
 
-      if (!estimate.price || estimate.price <= 0) {
+      if (!Number.isFinite(estimate.price) || estimate.price <= 0 ||
+          !Number.isFinite(estimate.totalCost)) {
         Alert.alert("Invalid Price", "Enter a valid limit price.");
         return;
       }
 
-      if (side === "BUY" && estimate.remainingCash < 0) {
+      const executionOrder = findCurrentPracticeExecutionOrder();
+      const reviewOnly = !executionOrder || persistentPracticeOmsEnabled();
+
+      if (!reviewOnly && side === "BUY" && estimate.remainingCash < 0) {
         Alert.alert(
           "Insufficient Cash",
           `You need KES ${money(
@@ -999,7 +1012,8 @@ function TradeTicket({context}) {
 
       const brokerProfile = await getBrokerProfile();
 
-      const validation = validateOrder({
+      const validate = reviewOnly ? validateOrderForReview : validateOrder;
+      const validation = validate({
         side,
         symbol: selectedStock.symbol,
         quantity: estimate.qty,
@@ -1018,33 +1032,22 @@ function TradeTicket({context}) {
         return;
       }
 
-      const nextPortfolio = applyTradeToPortfolio({
-        currentPortfolio: portfolio,
-        stock: selectedStock,
-        tradeSide: side,
-        qty: estimate.qty,
-        price: estimate.price,
-        totalCost: estimate.totalCost,
-        gross: estimate.gross
-      });
-
-      const trade = buildTrade({
-        stock: selectedStock,
-        tradeSide: side,
-        estimate,
-        cashBefore: cash,
-        cashAfter: estimate.remainingCash,
-        source: "TRADE_SIMULATION"
-      });
-
-      const executionOrder =
-        findCurrentPracticeExecutionOrder();
-
       if (executionOrder) {
-        if (persistentPracticeOmsEnabled()) {
+        if (reviewOnly) {
+          await requireSession("PRACTICE");
           router.push("/orders-review");
           return;
         }
+
+        // Do not construct a fill for a review-only order.
+        const trade = buildTrade({
+          stock: selectedStock,
+          tradeSide: side,
+          estimate,
+          cashBefore: cash,
+          cashAfter: estimate.remainingCash,
+          source: "TRADE_SIMULATION"
+        });
         /*
          * PC-031B4M7C4
          *
@@ -1064,6 +1067,13 @@ function TradeTicket({context}) {
         );
 
         await reloadPracticeState();
+
+        setConfirmedTrade(trade);
+        Alert.alert(
+          "Trade Complete",
+          `${side} ${estimate.qty} ${selectedStock.symbol} simulated.`
+        );
+        return;
       } else {
         /*
          * PC-031B4M7C5D7I6E4D6C
@@ -1158,19 +1168,13 @@ function TradeTicket({context}) {
           );
         }
 
+        await requireSession("PRACTICE");
         setActiveExecution(nextExecution);
         setConfirmedTrade(null);
 
         router.push("/orders-review");
         return;
       }
-
-      setConfirmedTrade(trade);
-
-      Alert.alert(
-        "Trade Complete",
-        `${side} ${estimate.qty} ${selectedStock.symbol} simulated.`
-      );
     } catch (error) {
       Alert.alert(
         "Trade Failed",
@@ -1888,9 +1892,7 @@ function TradeTicket({context}) {
           ))}
         </View>
 
-        {!averageCostMode &&
-          side === "BUY" &&
-          estimate.remainingCash < 0 && (
+        {practiceBuyCashBlocked && (
             <View style={styles.warningBox}>
               <Text style={styles.warningTitle}>
                 Insufficient Cash
@@ -2175,21 +2177,25 @@ function TradeTicket({context}) {
             estimate.totalCost
           )}`}
         />
-        <Info
-          label={
-            averageCostMode
-              ? "Projected Available Cash"
-              : "Cash After Trade"
-          }
-          value={`KES ${money(
-            estimate.remainingCash
-          )}`}
-          valueStyle={
-            estimate.remainingCash >= 0
-              ? styles.green
-              : styles.red
-          }
-        />
+        {!practiceBuyReviewOnly ? (
+          <Info
+            label={
+              averageCostMode
+                ? "Projected Available Cash"
+                : "Cash After Trade"
+            }
+            value={`KES ${money(
+              estimate.remainingCash
+            )}`}
+            valueStyle={
+              estimate.remainingCash >= 0
+                ? styles.green
+                : styles.red
+            }
+          />
+        ) : (
+          <Text style={styles.small}>Available funds are checked in Orders Review.</Text>
+        )}
       </View>
 
       {averageCostMode ? (
@@ -2740,33 +2746,25 @@ function TradeTicket({context}) {
           style={[
             styles.primary,
             !hasSelectedSecurity && styles.disabledButton,
-            (
-              (
-                side === "BUY" &&
-                estimate.remainingCash < 0
-              ) ||
-              practiceSellBlocked
-            ) &&
+            (practiceBuyCashBlocked || practiceSellBlocked) &&
               styles.disabledButton
           ]}
           disabled={
             !hasSelectedSecurity ||
-            (
-              side === "BUY" &&
-              estimate.remainingCash < 0
-            ) ||
+            practiceBuyCashBlocked ||
             practiceSellBlocked
           }
           onPress={confirmTrade}
         >
           <Text style={styles.primaryText}>
-            {side === "BUY" &&
-            estimate.remainingCash < 0
+            {practiceBuyCashBlocked
               ? "Insufficient Cash"
               : practiceSellHoldingMissing
               ? "No Shares Available to Sell"
               : practiceSellQuantityExceeded
               ? `Maximum ${practiceHeldQuantity} Shares`
+              : practiceBuyReviewOnly
+              ? "Continue to Orders Review"
               : `Confirm Simulated ${side}`}
           </Text>
         </Pressable>

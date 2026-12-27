@@ -1,4 +1,14 @@
-export function validateOrder({
+// Execution callers keep the existing funding validation. Only an order
+// that will remain in Review may use the separate review validator.
+export function validateOrder(input) {
+  return validateOrderWithFundingPolicy(input, true);
+}
+
+export function validateOrderForReview(input) {
+  return validateOrderWithFundingPolicy(input, false);
+}
+
+function validateOrderWithFundingPolicy({
   side,
   symbol,
   quantity,
@@ -7,7 +17,7 @@ export function validateOrder({
   totalCost,
   portfolio,
   brokerProfile
-}) {
+}, requireFunding) {
   const errors = [];
 
   const qty = Number(quantity || 0);
@@ -29,7 +39,7 @@ export function validateOrder({
     errors.push("Price must be greater than zero.");
   }
 
-  if (side === "BUY" && Number(totalCost || 0) > Number(cash || 0)) {
+  if (requireFunding && side === "BUY" && Number(totalCost || 0) > Number(cash || 0)) {
     errors.push("Insufficient cash for this order.");
   }
 
