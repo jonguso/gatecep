@@ -196,8 +196,9 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
   if(holdAction) {
     const exceeds=current.security>limits.maximumSingleHoldingPercentage||current.sector>limits.maximumSectorPercentage||current.topThree>limits.maximumTopThreePercentage;
     const rating=market?(market.rating==="SELL"||market.rating==="REDUCE"||exceeds?"REDUCE":(market.rating==="HOLD"||(broker&&market.rating==="STRONG BUY"))?"HOLD":null):null;
+    const reason=exceeds?"Current concentration exceeds the DNA or active risk limits.":rating==="REDUCE"?"Review reducing the existing position in light of market research.":rating==="HOLD"?"Market research supports holding within current concentration limits.":"Specify a purchase or sale size to assess the portfolio impact.";
     return {...result,context,recommendation:rating??"NOT RATED",confidence:rating?market.confidence:null,
-      answer:unavailable(line()+" "+(exceeds?"Current concentration exceeds the DNA or active risk limits.":rating==="REDUCE"?"Review reducing the existing position in light of market research.":rating==="HOLD"?"Market research supports holding within current concentration limits.":"Specify a purchase or sale size to assess the portfolio impact."))};
+      decisionSummary:unavailable(reason), answer:unavailable(line()+" "+reason)};
   }
   if(price===null)return {...result,context,answer:unavailable(line()+" Purchase or sale quantities cannot be calculated without a verified price.")};
   // A single ticker request without size gets a one-share illustrative change only, never an implied full allocation.
@@ -238,6 +239,7 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
   }else if(["STRONG BUY","BUY","HOLD"].includes(market.rating)&&!violates){recommendation="HOLD";reason="Market research does not support selling on its own; consider your liquidity and goal needs.";}
   return {...result,context:{...context,after,quantity,illustrative,modeledCost:buyAction?cost(quantity):null,concentrationLimitExceeded:violates},recommendation,
     confidence:recommendation==="NOT RATED"?null:market?.confidence??null,
+    decisionSummary:reason,
     answer:reason+" "+(illustrative?"One-share illustration: ":quantity+" whole shares: ")+symbol+" "+percent(current.security)+" → "+percent(after.security)+"; "+security.sector+" "+percent(current.sector)+" → "+percent(after.sector)+"; top three "+percent(current.topThree)+" → "+percent(after.topThree)+". "+(buyAction?"Modeled cost "+money(cost(quantity))+" including a 3% assumed charge allowance; not a verified broker fee or executable account budget.":"Sale value "+money(gross)+" before broker charges; no sale is executed."),
     evidence:[...brokerEvidence,...(publishedMarket?["Published filing period "+prepared.publication.periodEnd]:[]),"NSE quote "+quotes.marketDate, "Concentration limits: "+dna.investorDNA.riskProfile+" DNA and active REAL risk policy. Confidence measures market research evidence, not probability of gain or complete financial suitability."]};
 }

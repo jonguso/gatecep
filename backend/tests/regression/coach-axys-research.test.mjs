@@ -112,3 +112,20 @@ test("UI labels qualitative research separately, same authorized analysis links 
  assert.match(ui,/Limited research confidence/);assert.match(ui,/Market screen: /);assert.match(ui,/openSecurityDecisionAnalysis/);
  assert.match(api,/cache:"no-store"/);assert.match(api,/Authorization:/);assert.match(api,/normalizeBoardScreeningResponse\(await response.json\(\),symbol\)/);
 });
+
+test("concise decision preserves full scenario detail and existing rating and confidence",()=>{
+ let f=inputs(),r=buildSecurityDecision(f);
+ assert.equal(r.recommendation,"STRONG BUY");assert.equal(r.researchConfidenceLevel,"LIMITED");
+ assert.equal(r.confidence,null);assert.match(r.decisionSummary,/within the checked concentration limits/);
+ assert.match(r.answer,/5 whole shares/);assert.match(r.answer,/3% assumed charge/);
+ assert.ok(r.answer.includes(r.decisionSummary));assert.ok(r.answer.length>r.decisionSummary.length);
+ f=inputs();f.config.limits.maximumSingleHoldingPercentage=12;r=buildSecurityDecision(f);
+ assert.equal(r.recommendation,"HOLD");assert.match(r.decisionSummary,/exceeds a risk limit/);
+ f.intent={symbol:"SCOM",action:"HOLD",shares:null,budget:null};f.config.limits.maximumSingleHoldingPercentage=5;r=buildSecurityDecision(f);
+ assert.equal(r.recommendation,"REDUCE");assert.match(r.decisionSummary,/concentration exceeds/);assert.match(r.answer,/SCOM is/);
+ f=inputs();f.screening=null;r=buildSecurityDecision(f);assert.equal(r.recommendation,"NOT RATED");assert.match(r.decisionSummary,/No buy\/sell recommendation/);
+ const ui=readFileSync(new URL("../../../mobile/src/components/coach/FloatingCoachG.js",import.meta.url),"utf8");
+ assert.match(ui,/View decision details/);assert.match(ui,/expandedAnswer===answer/);
+ assert.match(ui,/answer.answer/);assert.match(ui,/answer.evidence/);
+ assert.match(ui,/Not an approved filing/);assert.match(ui,/Portfolio risk/);
+});

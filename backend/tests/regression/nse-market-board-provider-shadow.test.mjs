@@ -49,16 +49,49 @@ test("screening API separately authenticated and never replaces approved filing 
  assert.match(source,/fundamentals:\s*record\.fundamentalPayload/);
 });
 
-test("Security Analysis displays separate AXYS screening metrics and delegates the rating to the existing Coach G",()=>{
- const src=readFileSync(new URL("../../../mobile/app/security/[symbol].js",import.meta.url),"utf8");
- assert.doesNotMatch(src,/buildWatchlistScores|generateWatchlistSignals|scored\.confidence|Coach G Rating/);
- assert.match(src,/loadPublishedFundamental\(\{ accessToken, symbol: researchSymbol, signal: controller.signal \}\)/);
- assert.match(src,/loadBoardScreening\(\{ accessToken, symbol: researchSymbol, signal: controller.signal \}\)/);
- assert.match(src,/research\?\.accessToken === accessToken && research\?\.symbol === researchSymbol/);
- assert.match(src,/active = false; clearTimeout\(timer\); controller.abort\(\)/);
- assert.match(src,/AIB-AXYS broker research/);assert.match(src,/Screening metrics are not an approved filing or a Coach G rating/);
- assert.match(src,/requestFloatingCoachGOpen\(\{\s*source: "SECURITY_ANALYSIS",\s*question: `Should I buy \$\{researchSymbol\}\?\`/);
- assert.match(src,/function screeningMetric\(value, suffix = ""\)/);
- assert.match(src,/buildSecurityEducationModel\(security \|\| \{\}, fundamentals\)/);
- assert.doesNotMatch(src,/buildSecurityEducationModel\([^)]*screening/);
+import {resolveSecurityResearch,screeningRows} from "../../../mobile/src/features/fundamentals/api/securityResearchPresentation.js";
+
+test("Company and Security Analysis share the scoped research loader and separate screening metrics",()=>{
+ const read=p=>readFileSync(new URL("../../../"+p,import.meta.url),"utf8");
+ const security=read("mobile/app/security/[symbol].js"), company=read("mobile/app/company/[symbol].js");
+ const hook=read("mobile/src/features/fundamentals/api/useSecurityResearch.js");
+ const panel=read("mobile/src/components/markets/SecurityResearchEvidence.js");
+ for(const src of [security,company]){
+  assert.doesNotMatch(src,/buildWatchlistScores|generateWatchlistSignals|scored\.confidence|Coach G Rating/);
+  assert.match(src,/useMarketProductContext\(\)/);
+  assert.match(src,/useSecurityResearch\(\{context,accessToken,targetSymbol\}\)/);
+  assert.match(src,/SecurityResearchEvidence screening=\{screening\}/);
+  assert.doesNotMatch(src,/buildSecurityEducationModel\([^)]*screening/);
+ }
+ assert.match(hook,/loadPublishedFundamental\(\{accessToken,symbol:researchSymbol,signal:controller.signal\}\)/);
+ assert.match(hook,/loadBoardScreening\(\{accessToken,symbol:researchSymbol,signal:controller.signal\}\)/);
+ assert.match(hook,/research\?\.accessToken === accessToken/);
+ assert.match(hook,/research\?\.symbol === researchSymbol && research\?\.key === context.key/);
+ assert.match(hook,/active=false; clearTimeout\(timer\); controller.abort\(\)/);
+ assert.match(hook,/!active \|\| !context.isCurrent\(accessToken\)/);
+ assert.match(panel,/AIB-AXYS broker research/);
+ assert.match(panel,/not an approved filing or a Coach G rating/);
+ assert.match(security,/requestFloatingCoachGOpen\(\{\s*source: "SECURITY_ANALYSIS",\s*question: `Should I buy \$\{researchSymbol\}\?`/);
+ assert.match(security,/buildSecurityEducationModel\(security \|\| \{\}, fundamentals\)/);
+ assert.match(company,/fundamentals && currentResearch\?\.publicationStatus === "PUBLISHED"/);
+ assert.match(company,/Approved issuer financial publication/);
+});
+const fulfilled=value=>({status:"fulfilled",value});
+test("research presentation keeps broker and issuer evidence separate; distinguishes absent and unavailable",()=>{
+ const screening={symbol:"EQT",scope:"SCREENING_ONLY",ratingEligible:false,source:"AIB-AXYS",sourceNoteDate:"2026-09-27",metrics:{earningsPerShare:21.85,bookValuePerShare:92.84,reportedPE:4.46,reportedPB:1.05,dividendPerShare:0,reportedDividendYield:null}};
+ const missing=resolveSecurityResearch("EQT",fulfilled(null),fulfilled(screening));
+ assert.deepEqual(missing,{publicationStatus:"NOT_PUBLISHED",publication:null,screening});
+ assert.deepEqual(screeningRows(screening).map(x=>x[1]),["21.85","92.84","4.46×","1.05×","0.00","N/A"]);
+ const publication={symbol:"EQT",eps:22,periodEnd:"2025-12-31"};
+ const both=resolveSecurityResearch("EQT",fulfilled(publication),fulfilled(screening));
+ assert.equal(both.publication,publication);assert.equal(both.screening,screening);
+ assert.equal(resolveSecurityResearch("EQT",fulfilled({...publication,symbol:"SCOM"}),fulfilled(screening)).publicationStatus,"UNAVAILABLE");
+ assert.equal(resolveSecurityResearch("EQT",fulfilled(null),fulfilled({...screening,symbol:"SCOM"})).screening,null);
+ assert.equal(resolveSecurityResearch("EQT",fulfilled(null),fulfilled({...screening,ratingEligible:true})).screening,null);
+ for(const code of [401,403]){
+  const rejected={status:"rejected",reason:{status:code}};
+  assert.deepEqual(resolveSecurityResearch("EQT",rejected,fulfilled(screening)),{publicationStatus:"UNAVAILABLE",publication:null,screening:null});
+  assert.deepEqual(resolveSecurityResearch("EQT",fulfilled(publication),rejected),{publicationStatus:"UNAVAILABLE",publication:null,screening:null});
+ }
+ assert.equal(resolveSecurityResearch("EQT",{status:"rejected",reason:Error("network")},fulfilled(screening)).publicationStatus,"UNAVAILABLE");
 });

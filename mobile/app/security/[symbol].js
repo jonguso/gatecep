@@ -24,12 +24,11 @@ import {
 } from "../../src/portfolio/unifiedPortfolioApi";
 import MarketDepthModal from "../../src/components/markets/MarketDepthModal";
 import { useAuth } from "../../src/features/auth/hooks/useAuth";
-import { loadPublishedFundamental } from "../../src/features/fundamentals/api/fundamentalReadApi";
+import { useSecurityResearch } from "../../src/features/fundamentals/api/useSecurityResearch";
+import SecurityResearchEvidence from "../../src/components/markets/SecurityResearchEvidence";
 import { buildSecurityEducationModel } from "../../src/services/markets/securityEducationService";
-import { loadBoardScreening } from "../../src/features/fundamentals/api/marketBoardScreeningApi";
 import { requestFloatingCoachGOpen } from "../../src/features/trading/floatingCoachGActivationService";
 import { canonicalSecuritySymbol } from "../../src/features/trading/securityIdentityService";
-import { findCurrentNseSecurity } from "../../src/utils/nseSecurityMaster";
 
 export default function SecurityDetail() {
   const context = useMarketProductContext();
@@ -50,12 +49,8 @@ function ScopedSecurityDetail({context}) {
 
   const { rows, connected, loading, lastUpdated, reload } = useMarketData();
 
-  const [research, setResearch] = useState(null);
-  const researchSymbol = findCurrentNseSecurity(canonicalSecuritySymbol(targetSymbol))?.symbol ?? null;
-  // A response from an earlier route or session must never be presented here.
-  const currentResearch = research?.accessToken === accessToken && research?.symbol === researchSymbol ? research : null;
-  const fundamentals = currentResearch?.publication ?? null;
-  const screening = currentResearch?.screening ?? null;
+  const { researchSymbol, currentResearch, publication: fundamentals, screening } =
+    useSecurityResearch({context,accessToken,targetSymbol});
   const [realHoldings, setRealHoldings] = useState([]);
   const [positionStatus, setPositionStatus] = useState("LOADING");
   const [marketDepthOpen, setMarketDepthOpen] = useState(false);
@@ -63,31 +58,8 @@ function ScopedSecurityDetail({context}) {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
-      setResearch(null);
       setRealHoldings([]);
       setPositionStatus("LOADING");
-      if (unlocked && accessToken && researchSymbol) {
-        Promise.allSettled([
-          loadPublishedFundamental({ accessToken, symbol: researchSymbol, signal: controller.signal }),
-          loadBoardScreening({ accessToken, symbol: researchSymbol, signal: controller.signal })
-        ]).then(([publication, board]) => {
-          clearTimeout(timer);
-          if (!active || !context.isCurrent()) return;
-          // Authentication failures are not evidence that a publication is absent.
-          if ([publication, board].some(item => item.status === "rejected" && [401, 403].includes(item.reason?.status))) {
-            setResearch({ accessToken, symbol: researchSymbol, publicationStatus: "UNAVAILABLE", publication: null, screening: null });
-            return;
-          }
-          const published = publication.status === "fulfilled" ? publication.value : null;
-          setResearch({
-            accessToken, symbol: researchSymbol, publication: published,
-            publicationStatus: publication.status !== "fulfilled" ? "UNAVAILABLE" : published ? "PUBLISHED" : "NOT_PUBLISHED",
-            screening: board.status === "fulfilled" ? board.value : null
-          });
-        });
-      }
       if (unlocked && context.isCurrent()) {
         const request = real ? getRealPortfolio({ broker: "ALL" }) : loadMarketPracticeContext(context.isCurrent);
         request.then((runtime) => {
@@ -99,8 +71,8 @@ function ScopedSecurityDetail({context}) {
           if (active && context.isCurrent()) { setRealHoldings([]); setPositionStatus("UNAVAILABLE"); }
         });
       }
-      return () => { active = false; clearTimeout(timer); controller.abort(); };
-    }, [accessToken, targetSymbol, researchSymbol, context.key])
+      return () => { active = false; };
+    }, [accessToken, targetSymbol, context.key])
   );
 
   const security = useMemo(() => {
@@ -317,26 +289,7 @@ function ScopedSecurityDetail({context}) {
                 ? "Published company financial evidence could not be loaded."
                 : "Checking published company financial evidence…"}
         </Text>
-        {screening ? (
-          <>
-            <Text style={styles.positionEvidence}>
-              {screening.source === "AIB-AXYS" ? "AIB-AXYS broker research" : "NSE board screening"}
-              {screening.sourceNoteDate ? ` • Source note ${screening.sourceNoteDate}` : ""}
-            </Text>
-            <MetricLine label="Reported EPS (KES)" value={screeningMetric(screening.metrics.earningsPerShare)} />
-            <MetricLine label="Reported DPS (KES)" value={screeningMetric(screening.metrics.dividendPerShare)} />
-            <MetricLine label="Reported book value (KES)" value={screeningMetric(screening.metrics.bookValuePerShare)} />
-            <MetricLine label="Screening P/E" value={screeningMetric(screening.metrics.reportedPE, "×")} />
-            <MetricLine label="Screening P/B" value={screeningMetric(screening.metrics.reportedPB, "×")} />
-            <MetricLine label="Reported dividend yield" value={screeningMetric(screening.metrics.reportedDividendYield, "%")} />
-            <Text style={styles.muted}>
-              {screening.inputDateStatus === "DATED"
-                ? `Input date: ${screening.metricsAsOf}. Financial reporting period not verified.`
-                : "Financial input dates or reporting period not verified."}
-              {" "}Screening metrics are not an approved filing or a Coach G rating.
-            </Text>
-          </>
-        ) : null}
+        <SecurityResearchEvidence screening={screening}/>
         <Pressable
           disabled={!unlocked || !accessToken || !researchSymbol}
           style={styles.secondary}
@@ -477,10 +430,6 @@ function MetricLine({ label, value }) {
       <Text style={styles.lineValue}>{value}</Text>
     </View>
   );
-}
-
-function screeningMetric(value, suffix = "") {
-  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}${suffix}` : "N/A";
 }
 
 function money(value) {

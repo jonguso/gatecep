@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import {
   Platform,
   Pressable,
@@ -8,10 +8,12 @@ import {
   View,
   useWindowDimensions
 } from "react-native";
-import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { useAuth } from "../../src/features/auth/hooks/useAuth";
-import { loadPublishedFundamental } from "../../src/features/fundamentals/api/fundamentalReadApi";
+import { useSecurityResearch } from "../../src/features/fundamentals/api/useSecurityResearch";
+import { useMarketProductContext } from "../../src/features/auth/hooks/useMarketProductContext";
+import SecurityResearchEvidence from "../../src/components/markets/SecurityResearchEvidence";
 import {
   buildSecurityEducationModel,
   explainMetric
@@ -19,6 +21,12 @@ import {
 import useMarketData from "../../src/services/markets/useMarketData";
 
 export default function CompanyDetailsScreen() {
+  const context = useMarketProductContext();
+  const {symbol} = useLocalSearchParams();
+  return <ScopedCompanyDetails key={context.key + ":" + String(symbol)} context={context}/>;
+}
+
+function ScopedCompanyDetails({context}) {
   const router = useRouter();
   const params = useLocalSearchParams();
   const { width } = useWindowDimensions();
@@ -34,56 +42,18 @@ export default function CompanyDetailsScreen() {
 
   const { rows, loading: marketLoading } = useMarketData();
 
-  const [fundamentals, setFundamentals] = useState(null);
-  const [fundamentalsLoading, setFundamentalsLoading] = useState(true);
-
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-
-      async function loadCompanyDetails() {
-        setFundamentalsLoading(true);
-
-        try {
-          const fundamentalRecord =
-            await loadPublishedFundamental({
-              accessToken,
-              symbol: targetSymbol
-            });
-
-          if (!active) return;
-
-          setFundamentals(fundamentalRecord || null);
-        } catch (error) {
-          if (!active) return;
-
-          console.warn(
-            "Unable to load company details:",
-            error?.message || error
-          );
-
-          setFundamentals(null);
-        } finally {
-          if (active) setFundamentalsLoading(false);
-        }
-      }
-
-      loadCompanyDetails();
-
-      return () => {
-        active = false;
-      };
-    }, [accessToken, targetSymbol])
-  );
+  const unlocked = ["REAL","PRACTICE"].includes(context.scope);
+  const {researchSymbol,currentResearch,publication:fundamentals,screening} =
+    useSecurityResearch({context,accessToken,targetSymbol});
 
   const security = useMemo(() => {
     return rows.find(
       (item) =>
         String(item?.symbol || "")
           .trim()
-          .toUpperCase() === targetSymbol
+          .toUpperCase() === (researchSymbol || targetSymbol)
     ) || null;
-  }, [rows, targetSymbol]);
+  }, [rows, targetSymbol, researchSymbol]);
 
   const securityContext =
     security || {
@@ -101,7 +71,7 @@ export default function CompanyDetailsScreen() {
     [security, fundamentals, targetSymbol]
   );
 
-  const loading = marketLoading || fundamentalsLoading;
+  const loading = marketLoading || (unlocked && Boolean(accessToken && researchSymbol) && !currentResearch);
   const fiscalPeriod = formatFiscalPeriod(education.fiscalPeriod);
 
   return (
@@ -142,14 +112,18 @@ export default function CompanyDetailsScreen() {
           </View>
         </View>
 
-        {loading ? (
-          <View style={styles.card}>
-            <Text style={styles.body}>
-              Loading approved company fundamentals...
-            </Text>
-          </View>
-        ) : education.evidence.available ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Market research</Text>
+          <MetricLine label="Market capitalisation" value={largeMoney(education.fields.marketCap)}/>
+          {!unlocked ? <Text style={styles.body}>Sign in or reauthenticate to load research.</Text> :
+            loading ? <Text style={styles.body}>Loading company research…</Text> :
+            !screening ? <Text style={styles.body}>Broker screening evidence is not available for this security.</Text> : null}
+          <SecurityResearchEvidence screening={screening}/>
+        </View>
+
+        {fundamentals && currentResearch?.publicationStatus === "PUBLISHED" ? (
           <>
+            <Text style={styles.cardTitle}>Approved issuer financial publication</Text>
             <View style={styles.card}>
               <Text style={styles.cardTitle}>
                 Understand the company
@@ -179,10 +153,6 @@ export default function CompanyDetailsScreen() {
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Valuation</Text>
 
-              <EducationMetric
-                label="Market capitalisation"
-                value={largeMoney(education.fields.marketCap)}
-              />
               <EducationMetric
                 label="P/E"
                 value={ratio(education.fields.pe)}
@@ -262,14 +232,14 @@ export default function CompanyDetailsScreen() {
           </>
         ) : (
           <View style={styles.missingCard}>
-            <Text style={styles.cardTitle}>
-              Fundamentals not yet available
-            </Text>
-
+            <Text style={styles.cardTitle}>Issuer financial publication</Text>
             <Text style={styles.body}>
-              Verified fundamental evidence is not available for this
-              security yet. GateCEP will show these measures when
-              approved issuer evidence becomes available.
+              {!unlocked ? "Sign in or reauthenticate to view approved publications." :
+                currentResearch?.publicationStatus === "NOT_PUBLISHED" ?
+                  "No approved company financial publication is available. Broker research above remains a separate source." :
+                currentResearch?.publicationStatus === "UNAVAILABLE" ?
+                  "Approved issuer financial evidence could not be loaded." :
+                  loading ? "Checking approved issuer financial evidence…" : "No verified security identity or publication is available."}
             </Text>
           </View>
         )}

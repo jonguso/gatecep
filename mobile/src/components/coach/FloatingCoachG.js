@@ -68,6 +68,12 @@ function ScopedFloatingCoachG({context}) {
 
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState(null);
+  // Disclosure is tied to the answer object, never carried to another question.
+  const [expandedAnswer,setExpandedAnswer]=useState(null);
+  const conciseDecision=answer?.kind==="REAL_SECURITY_DECISION" && typeof answer.decisionSummary==="string" && answer.decisionSummary.length>0;
+  const showDecisionDetails=expandedAnswer===answer;
+  const decisionText=(result)=>result.recommendation+". "+(result.brokerResearch?"Limited research confidence; not an approved filing. ":"")+(result.decisionSummary||result.answer);
+  useEffect(()=>{setExpandedAnswer(null);},[answer]);
   const [asking, setAsking] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -256,7 +262,7 @@ function ScopedFloatingCoachG({context}) {
         if(!context.isCurrent()||requestEpoch.current!==epoch)return;
         securityAdmission.current=admission;
         setAnswer(result);
-        if(autoSpeak)speakAnswer(result.recommendation+". "+result.answer);
+        if(autoSpeak)speakAnswer(decisionText(result));
         return;
       }
       const screenContext=await buildScreenContext();
@@ -362,7 +368,12 @@ function ScopedFloatingCoachG({context}) {
             {answer ? <View style={styles.answerCard}>
               <View style={styles.meta}>{answer?.recommendation ? <Text style={styles.chip}>{answer.recommendation}</Text> : null}{answer.kind==="REAL_SECURITY_DECISION" ? (Number.isFinite(answer.researchConfidence)?<Text style={styles.chip}>{answer.researchConfidence}% research confidence</Text>:<Text style={styles.chip}>{answer.researchConfidenceLevel==="LIMITED"?"Limited research confidence":"Confidence unavailable"}</Text>) : (answer.confidence!==null&&answer.confidence!==undefined&&Number.isFinite(Number(answer.confidence))?<Text style={styles.chip}>{answer.confidence}% confidence</Text>:null)}</View>
               {answer.kind==="REAL_SECURITY_DECISION"&&answer.marketRating?<Text style={styles.evidence}>{answer.brokerResearch?"Market screen: ":"Market rating: "}{answer.marketRating}</Text>:null}
-              <Text style={styles.answer}>{answer.answer}</Text>
+              <Text style={styles.answer}>{conciseDecision ? answer.decisionSummary : answer.answer}</Text>
+              {conciseDecision && answer.brokerResearch ? <Text style={styles.evidence}>AIB-AXYS research; reporting period unverified. Not an approved filing.</Text> : null}
+              {conciseDecision ? <Pressable style={styles.speechActions} accessibilityRole="button" accessibilityState={{expanded:showDecisionDetails}} onPress={()=>setExpandedAnswer(showDecisionDetails?null:answer)}>
+                <Text style={styles.replay}>{showDecisionDetails ? "Hide decision details" : "View decision details"}</Text>
+              </Pressable> : null}
+              {conciseDecision && showDecisionDetails ? <Text style={styles.answer}>{answer.answer}</Text> : null}
               {answer.kind==="REAL_SECURITY_DECISION"&&answer.symbol?<View style={styles.actions}>
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis(`/security/${answer.symbol}`)}><Text style={styles.altText}>Security analysis</Text></Pressable>
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/portfolio-risk")}><Text style={styles.altText}>Portfolio risk</Text></Pressable>
@@ -376,8 +387,8 @@ function ScopedFloatingCoachG({context}) {
                 }}><Text style={styles.altText}>Review Practice trade</Text></Pressable> : null}
                 <Pressable style={styles.altButton} onPress={()=>{if(context.isCurrent()){closeCoach();router.push("/(tabs)/coach");}}}><Text style={styles.altText}>Practice Coach</Text></Pressable>
               </View> : null}
-              <View style={styles.speechActions}><Pressable onPress={() => speaking ? (Speech.stop(), setSpeaking(false)) : speakAnswer(answer.answer)}><Text style={styles.replay}>{speaking ? "■ Stop voice" : "▶ Read aloud"}</Text></Pressable></View>
-              {(answer.evidence || []).map((item) => <Text key={item} style={styles.evidence}>• {item}</Text>)}
+              <View style={styles.speechActions}><Pressable onPress={() => speaking ? (Speech.stop(), setSpeaking(false)) : speakAnswer(answer.kind==="REAL_SECURITY_DECISION" && !showDecisionDetails ? decisionText(answer) : answer.answer)}><Text style={styles.replay}>{speaking ? "■ Stop voice" : "▶ Read aloud"}</Text></Pressable></View>
+              {(!conciseDecision || showDecisionDetails) && (answer.evidence || []).map((item) => <Text key={item} style={styles.evidence}>• {item}</Text>)}
               <Text style={styles.disclaimer}>Educational guidance—not an order. Coach G cannot modify holdings, cash, goals, or Investor DNA.</Text>
             </View> : null}
             </>}
