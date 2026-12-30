@@ -120,7 +120,7 @@ export function evaluateBrokerResearchScreen({screening,security,price,marketDat
   pe,pb,dividendYield,earningsYield,method:"BOARD_EARNINGS_YIELD_SCREEN"}};
 }
 
-function canonicalRows(wealth) {
+export function canonicalRows(wealth) {
   if(wealth?.active!==true||wealth.sourceId!=="ALL"||wealth.safeguards?.practiceIncluded!==false||
      wealth.reconciliation?.balanced!==true||!Array.isArray(wealth.holdings)||!positive(wealth.holdingsValue)||
      num(wealth.availableCash)===null)return null;
@@ -137,7 +137,7 @@ function canonicalRows(wealth) {
   return rows;
 }
 
-function riskLimits(dna,config,ownerId) {
+export function riskLimits(dna,config,ownerId) {
   const profile=listRiskProfiles().find(p=>p.code===dna?.investorDNA?.riskProfile);
   if(dna?.authority!=="SERVER_REAL_DNA"||dna.ownerId!==ownerId||dna.productScope!=="REAL"||
      dna.realDNAStatus!=="READY"||!profile||config?.productMode!=="REAL"||

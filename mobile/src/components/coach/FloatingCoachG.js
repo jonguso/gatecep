@@ -15,7 +15,8 @@ import { useAuth } from "../../features/auth/hooks/useAuth";
 import { subscribePracticeSelection } from "../../features/auth/realProductModeSession.uat01k1";
 import { askFloatingCoachG, transcribeFloatingCoachG } from "../../features/coach/api/floatingCoachApi";
 import { parseSecurityDecisionQuestion } from "../../features/coach/coachSecurityDecisionService";
-import { loadCoachSecurityDecision } from "../../features/coach/coachSecurityDecisionRuntime";
+import { parsePortfolioOpportunityQuestion } from "../../features/coach/coachPortfolioOpportunityService";
+import { loadCoachSecurityDecision, loadCoachPortfolioOpportunity } from "../../features/coach/coachSecurityDecisionRuntime";
 import { requireRealAdvisoryContext } from "../../services/trade/brokerActionPlanStore";
 import { readRealGrant, getRealGrantExpiry } from "../../features/auth/realGrantSession.uat01j3";
 import { loadCanonicalNseQuotes } from "../../services/markets/canonicalNseQuoteService";
@@ -88,7 +89,7 @@ function ScopedFloatingCoachG({context}) {
   const securityRequest = useRef(false);
   // A new security result must not survive a REAL-grant expiry or replacement.
   useEffect(() => {
-    if(answer?.kind!=="REAL_SECURITY_DECISION")return undefined;
+    if(!["REAL_SECURITY_DECISION","REAL_OPPORTUNITY_BASKET"].includes(answer?.kind))return undefined;
     const admission=securityAdmission.current;
     const revoke=()=>{
       if(securityAdmission.current!==admission)return;
@@ -146,8 +147,9 @@ function ScopedFloatingCoachG({context}) {
     ...(symbol ? [`Explain ${symbol}`] : []),
     "Analyze my portfolio risk",
     practice ? "How much virtual cash do I have?" : "How much broker cash do I have?",
-    "What should I focus on next?"
-  ], [symbol, practice]);
+    "What should I focus on next?",
+    ...(real ? ["Find investment opportunities"] : [])
+  ], [symbol, practice, real]);
 
   useEffect(() => {
     if (!recording) return undefined;
@@ -242,7 +244,8 @@ function ScopedFloatingCoachG({context}) {
     if (!finalQuestion) { setAnswer({ answer: "Ask or speak a question first.", confidence: null, evidence: [] }); return; }
     const epoch=++requestEpoch.current;
     const intent=parseSecurityDecisionQuestion(finalQuestion);
-    securityRequest.current=Boolean(intent);
+    const basketIntent=real?parsePortfolioOpportunityQuestion(finalQuestion):null;
+    securityRequest.current=Boolean(intent||basketIntent);
     securityAdmission.current=null;
     try {
       setAsking(true);
@@ -265,6 +268,16 @@ function ScopedFloatingCoachG({context}) {
         if(autoSpeak)speakAnswer(decisionText(result));
         return;
       }
+      if(basketIntent){
+        const {result,admission}=await loadCoachPortfolioOpportunity({intent:basketIntent,accessToken,
+          isCurrent:()=>context.isCurrent()&&requestEpoch.current===epoch});
+        await requireRealAdvisoryContext(admission);
+        if(!context.isCurrent()||requestEpoch.current!==epoch)return;
+        securityAdmission.current=admission;
+        setAnswer(result);
+        if(autoSpeak)speakAnswer(result.answer);
+        return;
+      }
       const screenContext=await buildScreenContext();
       if(!context.isCurrent()||requestEpoch.current!==epoch)return;
       const result = await askFloatingCoachG({ accessToken, question: finalQuestion, screenContext });
@@ -272,7 +285,7 @@ function ScopedFloatingCoachG({context}) {
       setAnswer(result);
       if (autoSpeak) speakAnswer(result?.answer);
     } catch (error) {
-      if(context.isCurrent()&&requestEpoch.current===epoch)setAnswer({ answer: error?.message || "Coach G is temporarily unavailable.", confidence: null, evidence: [] });
+      if(context.isCurrent()&&requestEpoch.current===epoch)setAnswer({ answer: basketIntent?"Opportunity review unavailable or REAL session changed. Please reauthenticate if needed and ask again.":error?.message || "Coach G is temporarily unavailable.", confidence: null, evidence: [] });
     } finally {
       if(requestEpoch.current===epoch)setAsking(false);
     }
@@ -378,6 +391,23 @@ function ScopedFloatingCoachG({context}) {
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis(`/security/${answer.symbol}`)}><Text style={styles.altText}>Security analysis</Text></Pressable>
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/portfolio-risk")}><Text style={styles.altText}>Portfolio risk</Text></Pressable>
               </View>:null}
+              {real && answer.kind==="REAL_OPPORTUNITY_BASKET" ? <>
+                {answer.strategy?<Text style={styles.evidence}>{answer.strategy} preference · {answer.riskProfile} risk profile</Text>:null}
+                {(answer.purchases||[]).map(row=><View key={"buy-"+row.symbol} style={styles.turn}>
+                  <Text style={styles.promptText}>{row.symbol} · {row.sector} · {row.quantity} shares</Text>
+                  <Text style={styles.evidence}>{row.basis==="AIB-AXYS_SCREEN"?"Market screen":"Market rating"}: {row.rating} · {row.confidenceLabel}</Text>
+                  <Text style={styles.answer}>Estimated cost KES {row.estimatedCost.toFixed(2)} · charges KES {row.estimatedCharges.toFixed(2)}</Text>
+                  <Text style={styles.evidence}>Security {row.currentWeight.toFixed(2)}% → {row.projectedWeight.toFixed(2)}% · sector {row.currentSectorWeight.toFixed(2)}% → {row.projectedSectorWeight.toFixed(2)}%</Text>
+                  <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/security/"+row.symbol)}><Text style={styles.altText}>Security analysis</Text></Pressable>
+                </View>)}
+                {(answer.holdingReviews||[]).length?<Text style={styles.promptText}>Existing holdings to review</Text>:null}
+                {(answer.holdingReviews||[]).map(row=><View key={"existing-"+row.symbol} style={styles.turn}>
+                  <Text style={styles.promptText}>{row.symbol} · {row.review}</Text>
+                  <Text style={styles.evidence}>Market: {row.rating} · {row.confidenceLabel} · holding {row.currentWeight.toFixed(2)}% · sector {row.currentSectorWeight.toFixed(2)}%</Text>
+                  <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/security/"+row.symbol)}><Text style={styles.altText}>Security analysis</Text></Pressable>
+                </View>)}
+                <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/portfolio-risk")}><Text style={styles.altText}>Portfolio risk</Text></Pressable>
+              </>:null}
               {practice && answer.kind==="PRACTICE_MARKET_GUIDANCE" ? <View style={styles.actions}>
                 {answer.symbol && ["BUY","SELL"].includes(answer.action) ? <Pressable style={styles.altButton} onPress={()=>{
                   if (!context.isCurrent()) return;
