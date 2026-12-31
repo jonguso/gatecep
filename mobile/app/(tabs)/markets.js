@@ -22,7 +22,7 @@ import {
   getRowsForTab,
   getTurnoverMetric
 } from "../../src/markets/marketHubData";
-import useMarketData from "../../src/services/markets/useMarketData";
+import useNativeMarketBoardData from "../../src/services/markets/useNativeMarketBoardData";
 
 // PC-031M4R4A — investor-facing Markets navigation.
 // Keep the established internal "Equities" key so the proven
@@ -44,7 +44,7 @@ export default function Markets() {
   const [search, setSearch] = useState("");
   const [activePanel, setActivePanel] = useState("market");
   const [watchlist, setWatchlist] = useState([]);
-  const market = useMarketData();
+  const market = useNativeMarketBoardData();
   const resultsScrollRef = useRef(null);
   // PC-031M4R2 — analytical tabs retain their legacy bounded panel
   // during the Markets reference migration. Equities now receives
@@ -75,7 +75,6 @@ export default function Markets() {
   useFocusEffect(
   useCallback(() => {
     loadWatchlist();
-    market.reload();
   }, [])
 );
 
@@ -174,22 +173,26 @@ const ScreenContainer =
             {market.loading
               ? "Loading verified NSE securities…"
               : market.connected
-              ? `✓ ${market.rows.length} verified`
+              ? `${market.evidence === "LAST_VERIFIED_EOD" || market.error ? "Last verified" : "Verified"} • ${market.verifiedRows.length} priced`
               : "Verified data unavailable"}
           </Text>
 
           <Text
             style={styles.marketStatusBody}
-            numberOfLines={windowWidth < 520 ? 1 : 2}
           >
             {market.connected
-              ? `${market.provider || "LOCAL_VERIFIED_EOD"}${market.lastUpdated ? ` • ${new Date(market.lastUpdated).toLocaleString()}` : ""}`
-              : market.error || "No hard-coded market prices are displayed."}
+              ? `${market.provider} • Market date ${market.marketDate}`
+              : "No verified prices available."}
           </Text>
+          <Text style={styles.marketStatusBody}>
+            {market.checking ? "Checking verified cache…" : market.lastChecked ? `Last checked ${new Date(market.lastChecked).toLocaleTimeString()} • auto refresh every 60s` : "Auto refresh every 60s while viewing Markets"}
+          </Text>
+          {market.error ? <Text style={[styles.marketStatusBody,{color:"#fbbf24"}]}>{market.error}</Text> : null}
         </View>
 
         <Pressable
           style={styles.refreshButton}
+          disabled={market.checking}
           onPress={market.reload}
           accessibilityRole="button"
           accessibilityLabel="Refresh verified market data"

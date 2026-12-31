@@ -7,6 +7,7 @@ import { findCurrentNseSecurity } from "../../utils/nseSecurityMaster.js";
 import { canonicalSecuritySymbol } from "../trading/securityIdentityService.js";
 import { buildGoalPreservingDiversifiedRecoveryAllocation } from "../wealth-journey/goalRecoveryDiversifiedAllocationService.js";
 import { estimateBrokerOrderCharges, isVerifiedBrokerFeeSchedule } from "../../services/brokers/brokerFeeAdviceService.js";
+import {PRIVATE_AXYS_METHOD,PRIVATE_AXYS_BASIS,PRIVATE_AXYS_DISCLOSURE} from "./nativeAxysPrivateScreen.js";
 
 const n=v=>typeof v==="number"&&Number.isFinite(v)?v:null;
 const finiteMoney=v=>n(v)!==null&&v>=0&&v<=1e12;
@@ -23,7 +24,7 @@ const riskKeys=["maximumSingleHoldingPercentage","maximumSectorPercentage","maxi
 export function parsePortfolioOpportunityQuestion(value){
   const q=String(value??"").trim().replace(/\s+/g," ").replace(/[?.!]+$/,"");
   if(/^(find investment opportunities|what should i invest in|what should i buy|recommend a portfolio|review (my|the) investment opportunities)$/i.test(q))return {budget:null};
-  const m=q.match(/^(?:invest|allocate|find investments for) (?:KES|KSH)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)$/i);
+  const m=q.match(/^(?:invest|allocate|find investments for|find investment opportunities for) (?:KES|KSH)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)$/i);
   if(!m)return null;
   const budget=Number(m[1].replace(/,/g,""));
   return finiteMoney(budget)&&budget>0?{budget}:null;
@@ -100,7 +101,8 @@ export function evaluateOpportunityEvidence({candidate,prepared,report,screening
   return {symbol:s.symbol,name:s.name,sector:s.sector,price,rating:market.rating,confidence:market.confidence,
     confidenceLevel:market.confidenceLevel??null,dividendYield:n(dividend)!==null&&dividend>=0&&dividend<=40?dividend:null,
     earningsYield:n(earnings)!==null&&earnings>0?earnings:null,
-    basis:market.brokerResearch?"AIB-AXYS_SCREEN":"APPROVED_PUBLICATION",
+    basis:market.brokerResearch?(market.brokerResearch.method===PRIVATE_AXYS_METHOD?PRIVATE_AXYS_BASIS:"AIB-AXYS_SCREEN"):"APPROVED_PUBLICATION",
+    ...(market.brokerResearch?.method===PRIVATE_AXYS_METHOD?{privateScreen:true,benchmark:market.brokerResearch.benchmark}:{}),
     sourceDate:market.brokerResearch?.sourceNoteDate??prepared?.publication?.periodEnd??null,
     quoteDate:quotes.marketDate};
 }
@@ -154,7 +156,7 @@ export function buildPortfolioOpportunityBasket({intent,wealth,dna,config,ownerI
     if(!row||seen.has(row.symbol))continue;
     seen.add(row.symbol);
     if(!["BUY","STRONG BUY","HOLD","REDUCE","SELL"].includes(row.rating)||
-       !((row.basis==="AIB-AXYS_SCREEN"&&row.confidence===null&&row.confidenceLevel==="LIMITED")||
+       !(((row.basis==="AIB-AXYS_SCREEN"||row.basis===PRIVATE_AXYS_BASIS&&row.privateScreen===true)&&row.confidence===null&&row.confidenceLevel==="LIMITED")||
          (row.basis==="APPROVED_PUBLICATION"&&Number.isFinite(row.confidence)&&row.confidence>=60&&row.confidence<=100)))continue;
     const s=symbolFor(row.symbol),qt=eligibleSecurityDecisionQuotes(quotes,s,now).find(x=>x.security.symbol===row.symbol);
     if(!s||s.symbol!==row.symbol||s.sector!==row.sector||!qt||Number(qt.quote.price)!==row.price)continue;
@@ -218,13 +220,14 @@ export function buildPortfolioOpportunityBasket({intent,wealth,dna,config,ownerI
   const confidenceLabel=r=>r.confidence===null?"Limited research confidence":r.confidence+"% research confidence";
   const coverageText=(coverage.partial?"Partial":"Completed")+" quoted-equity review: "+(coverage.reviewed??0)+"/"+(coverage.eligible??0)+"; "+(coverage.rated??0)+" rated; "+(coverage.failed??0)+" read/report failures. ETF/REIT research not rated in this pathway.";
   const feeText=model.kind==="ASSUMED_3_PERCENT"?"3% assumed purchase-cost allowance; not a verified fee cap.":"Configured "+model.brokerId+" fee schedule estimate; not a broker quote.";
-  const summary=rows.length?"A "+profile.strategy.toLowerCase()+"-oriented purchase basket: "+rows.length+" securities; modeled cost "+fmt(used)+". "+fmt(Math.max(0,budgetCents-spent)/100)+" remains unspent in this scenario.":
-    "No diversified purchase basket is supported within the available evidence, budget and risk limits. Unspent cash remains purchasing power.";
+  const privateRated=evaluated.filter(r=>r?.basis===PRIVATE_AXYS_BASIS&&r.privateScreen===true).length;
+  const summary=(privateRated?PRIVATE_AXYS_DISCLOSURE+" ":"")+(rows.length?"A "+profile.strategy.toLowerCase()+"-oriented purchase basket: "+rows.length+" securities; modeled cost "+fmt(used)+". "+fmt(Math.max(0,budgetCents-spent)/100)+" remains unspent in this scenario.":
+    "No diversified purchase basket is supported within the available evidence, budget and risk limits. Unspent cash remains purchasing power.");
   return {kind:"REAL_OPPORTUNITY_BASKET",recommendation:rows.length?"REVIEW BASKET":"NO BASKET",confidence:null,answer:summary,
     strategy:profile.strategy,goal:profile.goal,riskProfile:profile.riskProfile,budget,estimatedCost:used,unspentBudget:accepted?(budgetCents-spent)/100:budget,
     purchases:rows.map(r=>({...r,confidenceLabel:confidenceLabel(r)})),
     holdingReviews:holdingReviews.sort((a,b)=>b.currentWeight-a.currentWeight).slice(0,8).map(r=>({...r,confidenceLabel:confidenceLabel(r)})),
-    coverage,feeText,evidence:[coverageText,feeText,"Aggregate cash is illustrative; no broker account is selected for execution.",
+    coverage,feeText,evidence:[coverageText,...(privateRated?[PRIVATE_AXYS_DISCLOSURE,privateRated+" private AXYS screens; report 2026-12-29; H22 IFB reference 12.45% dated 2026-10-22 + 5.5 percentage-point premium; not a live yield."]:[]),feeText,"Aggregate cash is illustrative; no broker account is selected for execution.",
       "Maximum whole shares within each selected constructor budget and concentration limits; not a global cash-exhaustion optimizer.",
       "Current top three "+pct(base.topThree)+"; modeled top three "+pct(after.topThree)+".",
       "Strategy ranking uses current earnings/dividend evidence, not a forecast or probability of gain. Balanced ranking requires both metrics; income ranking requires positive dividend evidence."],

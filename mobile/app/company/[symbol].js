@@ -43,7 +43,7 @@ function ScopedCompanyDetails({context}) {
   const { rows, loading: marketLoading } = useMarketData();
 
   const unlocked = ["REAL","PRACTICE"].includes(context.scope);
-  const {researchSymbol,currentResearch,publication:fundamentals,screening} =
+  const {researchSymbol,currentResearch,publication:fundamentals,screening,privateResearch} =
     useSecurityResearch({context,accessToken,targetSymbol});
 
   const security = useMemo(() => {
@@ -118,7 +118,7 @@ function ScopedCompanyDetails({context}) {
           {!unlocked ? <Text style={styles.body}>Sign in or reauthenticate to load research.</Text> :
             loading ? <Text style={styles.body}>Loading company research…</Text> :
             !screening ? <Text style={styles.body}>Broker screening evidence is not available for this security.</Text> : null}
-          <SecurityResearchEvidence screening={screening}/>
+          <SecurityResearchEvidence screening={screening} privateResearch={privateResearch}/>
         </View>
 
         {fundamentals && currentResearch?.publicationStatus === "PUBLISHED" ? (

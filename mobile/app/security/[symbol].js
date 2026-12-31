@@ -49,7 +49,7 @@ function ScopedSecurityDetail({context}) {
 
   const { rows, connected, loading, lastUpdated, reload } = useMarketData();
 
-  const { researchSymbol, currentResearch, publication: fundamentals, screening } =
+  const { researchSymbol, currentResearch, publication: fundamentals, screening, privateResearch } =
     useSecurityResearch({context,accessToken,targetSymbol});
   const [realHoldings, setRealHoldings] = useState([]);
   const [positionStatus, setPositionStatus] = useState("LOADING");
@@ -289,7 +289,7 @@ function ScopedSecurityDetail({context}) {
                 ? "Published company financial evidence could not be loaded."
                 : "Checking published company financial evidence…"}
         </Text>
-        <SecurityResearchEvidence screening={screening}/>
+        <SecurityResearchEvidence screening={screening} privateResearch={privateResearch}/>
         <Pressable
           disabled={!unlocked || !accessToken || !researchSymbol}
           style={styles.secondary}

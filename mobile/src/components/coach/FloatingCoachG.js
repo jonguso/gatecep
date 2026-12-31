@@ -73,7 +73,7 @@ function ScopedFloatingCoachG({context}) {
   const [expandedAnswer,setExpandedAnswer]=useState(null);
   const conciseDecision=answer?.kind==="REAL_SECURITY_DECISION" && typeof answer.decisionSummary==="string" && answer.decisionSummary.length>0;
   const showDecisionDetails=expandedAnswer===answer;
-  const decisionText=(result)=>result.recommendation+". "+(result.brokerResearch?"Limited research confidence; not an approved filing. ":"")+(result.decisionSummary||result.answer);
+  const decisionText=(result)=>result.recommendation+". "+(result.brokerResearch?.method==="PRIVATE_AXYS_EARNINGS_YIELD_SCREEN"?"PRIVATE POC; hypothetical screen, limited research confidence; not an approved filing. ":result.brokerResearch?"Limited research confidence; not an approved filing. ":"")+(result.decisionSummary||result.answer);
   useEffect(()=>{setExpandedAnswer(null);},[answer]);
   const [asking, setAsking] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -380,9 +380,9 @@ function ScopedFloatingCoachG({context}) {
             <Pressable style={styles.voicePreference} onPress={() => { if (autoSpeak) Speech.stop(); setAutoSpeak((value) => !value); }}><Text style={styles.voicePreferenceText}>{autoSpeak ? "🔊 Spoken replies on" : "🔇 Spoken replies off"}</Text></Pressable>
             {answer ? <View style={styles.answerCard}>
               <View style={styles.meta}>{answer?.recommendation ? <Text style={styles.chip}>{answer.recommendation}</Text> : null}{answer.kind==="REAL_SECURITY_DECISION" ? (Number.isFinite(answer.researchConfidence)?<Text style={styles.chip}>{answer.researchConfidence}% research confidence</Text>:<Text style={styles.chip}>{answer.researchConfidenceLevel==="LIMITED"?"Limited research confidence":"Confidence unavailable"}</Text>) : (answer.confidence!==null&&answer.confidence!==undefined&&Number.isFinite(Number(answer.confidence))?<Text style={styles.chip}>{answer.confidence}% confidence</Text>:null)}</View>
-              {answer.kind==="REAL_SECURITY_DECISION"&&answer.marketRating?<Text style={styles.evidence}>{answer.brokerResearch?"Market screen: ":"Market rating: "}{answer.marketRating}</Text>:null}
+              {answer.kind==="REAL_SECURITY_DECISION"&&answer.marketRating?<Text style={styles.evidence}>{answer.brokerResearch?.method==="PRIVATE_AXYS_EARNINGS_YIELD_SCREEN"?"PRIVATE POC · Market screen: ":answer.brokerResearch?"Market screen: ":"Market rating: "}{answer.marketRating}</Text>:null}
               <Text style={styles.answer}>{conciseDecision ? answer.decisionSummary : answer.answer}</Text>
-              {conciseDecision && answer.brokerResearch ? <Text style={styles.evidence}>AIB-AXYS research; reporting period unverified. Not an approved filing.</Text> : null}
+              {conciseDecision && answer.brokerResearch ? <Text style={styles.evidence}>{answer.brokerResearch.method==="PRIVATE_AXYS_EARNINGS_YIELD_SCREEN"?"PRIVATE POC — hypothetical AXYS screen; no trade instruction. ":""}AIB-AXYS research; reporting period unverified. Not an approved filing.</Text> : null}
               {conciseDecision ? <Pressable style={styles.speechActions} accessibilityRole="button" accessibilityState={{expanded:showDecisionDetails}} onPress={()=>setExpandedAnswer(showDecisionDetails?null:answer)}>
                 <Text style={styles.replay}>{showDecisionDetails ? "Hide decision details" : "View decision details"}</Text>
               </Pressable> : null}
@@ -395,7 +395,7 @@ function ScopedFloatingCoachG({context}) {
                 {answer.strategy?<Text style={styles.evidence}>{answer.strategy} preference · {answer.riskProfile} risk profile</Text>:null}
                 {(answer.purchases||[]).map(row=><View key={"buy-"+row.symbol} style={styles.turn}>
                   <Text style={styles.promptText}>{row.symbol} · {row.sector} · {row.quantity} shares</Text>
-                  <Text style={styles.evidence}>{row.basis==="AIB-AXYS_SCREEN"?"Market screen":"Market rating"}: {row.rating} · {row.confidenceLabel}</Text>
+                  <Text style={styles.evidence}>{row.basis==="PRIVATE_AXYS_SCREEN"?"PRIVATE POC · Market screen":row.basis==="AIB-AXYS_SCREEN"?"Market screen":"Market rating"}: {row.rating} · {row.confidenceLabel}</Text>
                   <Text style={styles.answer}>Estimated cost KES {row.estimatedCost.toFixed(2)} · charges KES {row.estimatedCharges.toFixed(2)}</Text>
                   <Text style={styles.evidence}>Security {row.currentWeight.toFixed(2)}% → {row.projectedWeight.toFixed(2)}% · sector {row.currentSectorWeight.toFixed(2)}% → {row.projectedSectorWeight.toFixed(2)}%</Text>
                   <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/security/"+row.symbol)}><Text style={styles.altText}>Security analysis</Text></Pressable>
@@ -403,7 +403,7 @@ function ScopedFloatingCoachG({context}) {
                 {(answer.holdingReviews||[]).length?<Text style={styles.promptText}>Existing holdings to review</Text>:null}
                 {(answer.holdingReviews||[]).map(row=><View key={"existing-"+row.symbol} style={styles.turn}>
                   <Text style={styles.promptText}>{row.symbol} · {row.review}</Text>
-                  <Text style={styles.evidence}>Market: {row.rating} · {row.confidenceLabel} · holding {row.currentWeight.toFixed(2)}% · sector {row.currentSectorWeight.toFixed(2)}%</Text>
+                  <Text style={styles.evidence}>{row.basis==="PRIVATE_AXYS_SCREEN"?"PRIVATE POC · Market screen":"Market"}: {row.rating} · {row.confidenceLabel} · holding {row.currentWeight.toFixed(2)}% · sector {row.currentSectorWeight.toFixed(2)}%</Text>
                   <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/security/"+row.symbol)}><Text style={styles.altText}>Security analysis</Text></Pressable>
                 </View>)}
                 <Pressable style={styles.altButton} onPress={()=>openSecurityDecisionAnalysis("/portfolio-risk")}><Text style={styles.altText}>Portfolio risk</Text></Pressable>

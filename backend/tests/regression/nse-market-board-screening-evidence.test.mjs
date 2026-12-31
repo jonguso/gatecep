@@ -25,10 +25,25 @@ test("stale snapshot and impossible future input dates never masquerade as curre
 });
 test("fixed public GET, no credentials, no redirect; invalid response fails",async()=>{
  let calls=0;
- const result=await readNseMarketBoardScreeningEvidence({now,fetchImpl:async(url,opts)=>{
+ const result=await readNseMarketBoardScreeningEvidence({now,enabled:true,fetchImpl:async(url,opts)=>{
   calls++;assert.equal(url,"https://nse.gatecep.com/snapshot.json");assert.equal(opts.method,"GET");assert.equal(opts.redirect,"error");assert.equal(opts.credentials,"omit");assert.equal(opts.headers.authorization,undefined);
   return new Response(JSON.stringify(fixture()),{headers:{"content-type":"application/json"}});
  }});
  assert.equal(calls,1);assert.equal(result.status,"SCREENING_ONLY");
- await assert.rejects(readNseMarketBoardScreeningEvidence({now,fetchImpl:async()=>new Response("HTML",{headers:{"content-type":"text/html"}})}),/BOARD_RESPONSE_INVALID/);
+ await assert.rejects(readNseMarketBoardScreeningEvidence({now,enabled:true,fetchImpl:async()=>new Response("HTML",{headers:{"content-type":"text/html"}})}),/BOARD_RESPONSE_INVALID/);
+});
+
+test("legacy screening disabled by default and unless explicitly boolean true; no request",async()=>{
+ const prior=process.env.NSE_LEGACY_BOARD_SCREENING_ENABLED;
+ try {
+  delete process.env.NSE_LEGACY_BOARD_SCREENING_ENABLED;
+  let calls=0;const fetchImpl=async()=>{calls++;throw Error("must not fetch");};
+  for(const options of [{},{enabled:false},{enabled:"true"}]){
+   const r=await readNseMarketBoardScreeningEvidence({now,fetchImpl,...options});
+   assert.equal(r.status,"UNAVAILABLE");assert.equal(r.reason,"LEGACY_BOARD_SCREENING_DISABLED");assert.deepEqual(r.rows,[]);assert.equal(r.safeguards.ratingEligible,false);
+  }
+  assert.equal(calls,0);
+ } finally {
+  if(prior===undefined)delete process.env.NSE_LEGACY_BOARD_SCREENING_ENABLED;else process.env.NSE_LEGACY_BOARD_SCREENING_ENABLED=prior;
+ }
 });

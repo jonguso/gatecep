@@ -3,12 +3,13 @@ import {preparePublishedRecoveryResearch,recoveryPortfolioIdentity} from "../wea
 import {findCurrentNseSecurity} from "../../utils/nseSecurityMaster.js";
 import {canonicalSecuritySymbol} from "../trading/securityIdentityService.js";
 import {buildSecurityDecision,eligibleSecurityDecisionQuotes} from "./coachSecurityDecisionService.js";
+import {isNativeAxysPrivateScreen,PRIVATE_AXYS_METHOD,PRIVATE_AXYS_DISCLOSURE} from "./nativeAxysPrivateScreen.js";
 
 const identity=v=>findCurrentNseSecurity(canonicalSecuritySymbol(String(v??"").toUpperCase().replace(/\.NR$/,"")));
 
 export async function runCoachSecurityDecision({intent,accessToken},deps){
   const {requireRealAdvisoryContext,loadCanonicalRealWealthMetrics,loadCanonicalNseQuotes,loadServerRealInvestorContext,
-    readRealRiskConfiguration,loadPublishedFundamental,loadBoardScreening,buildResearchReadyFundamentals,buildStockResearchReport}=deps;
+    readRealRiskConfiguration,loadPublishedFundamental,loadBoardScreening,loadPrivateAxysResearch,buildResearchReadyFundamentals,buildStockResearchReport}=deps;
   const admission=await requireRealAdvisoryContext();
   if(admission.token!==accessToken)throw Error("REAL_STEP_UP_REQUIRED");
   const assertCurrent=()=>requireRealAdvisoryContext(admission);
@@ -51,10 +52,22 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
     try{
       const s=await loadBoardScreening({accessToken:admission.token,symbol:security.symbol,signal:controller.signal});
-      if(s?.symbol===security.symbol&&s.scope==="SCREENING_ONLY"&&s.ratingEligible===false)
+      if(s?.symbol===security.symbol&&(s.scope==="SCREENING_ONLY"||isNativeAxysPrivateScreen(s))&&s.ratingEligible===false)
         screening=s;
     }catch(error){if([401,403].includes(error?.status))throw error;}
     finally{clearTimeout(timer);}
+    await assertCurrent();
+  }
+  // Private AXYS display stays separate from the explicitly admitted private screen.
+  let privateResearch=null;
+  if(typeof loadPrivateAxysResearch==="function"&& !["ETF","REIT"].includes(security.sector)){
+    await assertCurrent();
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+    try{
+      const r=await loadPrivateAxysResearch({accessToken:admission.token,symbol:security.symbol,signal:controller.signal});
+      if(!controller.signal.aborted&&r?.symbol===security.symbol&&r.scope==="PRIVATE_POC"&&r.source==="AIB-AXYS"&&
+         r.ratingEligible===false&&r.valuationEligible===false&&r.approvedFiling===false)privateResearch=r;
+    }catch{}finally{clearTimeout(timer);}
     await assertCurrent();
   }
   // Same owner/grant, unchanged canonical holdings, DNA and risk limits before exposing any result.
@@ -68,10 +81,15 @@ export async function runCoachSecurityDecision({intent,accessToken},deps){
   const result=buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,config,ownerId:admission.ownerId,now,researchStatus:prepared?.reason??null,screening});
   await assertCurrent();
   if(result.brokerResearch){
-    result.answer="AIB-AXYS research-based screen (limited confidence; not an approved filing). "+result.answer;
+    result.answer=(result.brokerResearch.method===PRIVATE_AXYS_METHOD?PRIVATE_AXYS_DISCLOSURE+" ":"AIB-AXYS research-based screen (limited confidence; not an approved filing). ")+result.answer;
   }
   if(screening&&result.recommendation==="NOT RATED"&&!result.brokerResearch){
     result.answer+=" "+(screening.source==="AIB-AXYS"?"AIB-AXYS screening data"+(screening.sourceNoteDate?" (source note "+screening.sourceNoteDate+")":""):"NSE board screening data")+" is available, but "+(screening.inputDateStatus==="DATED"?"the financial reporting period is not verified.":"the financial input dates or reporting period are not verified.");
+  }
+  if(privateResearch){
+    result.evidence=[...(result.evidence??[]),"Private AXYS note "+privateResearch.sourceNoteDate+
+      " available in Security analysis. Trailing reported figures; period unverified. "+(result.brokerResearch?.method===PRIVATE_AXYS_METHOD?"Used only for the private hypothetical screen.":"Not used for this rating or basket;")+" verified NSE price and existing research gates remain authoritative."];
+    result.privateResearchAvailable=true;
   }
   return {result,admission};
 }

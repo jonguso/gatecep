@@ -1,7 +1,9 @@
-import { refreshMarketCache } from "./marketCache.service.js";
+import { getMarketCache, refreshMarketCache } from "./marketCache.service.js";
 import { emitMarketCacheUpdated } from "./marketCache.socket.js";
 import { broadcastPortfolioUpdatesForActiveUsers } from "../live-portfolio/livePortfolio.service.js";
 import { collectVerifiedEodIfDue } from "./marketEodCollector.service.js";
+
+import { collectNativeMarketShadowIfDue } from "./nativeMarketShadowCollector.mjs";
 
 let refreshTimer = null;
 
@@ -44,6 +46,20 @@ async function runEodCycle(label, afterMarketCycle = null) {
   return result;
 }
 
+// Run native observations independently, even if the authoritative refresh fails.
+// The existing publication, broadcast and historical evidence callbacks remain unchanged.
+async function runScheduledMarketCycle(label, afterMarketCycle) {
+  try {
+    return await runEodCycle(label, afterMarketCycle);
+  } finally {
+    if (process.env.NSE_DIRECT_SHADOW_ENABLED === "true") {
+      Promise.resolve().then(() => collectNativeMarketShadowIfDue(getMarketCache())).catch(() => {
+        console.log("Native market shadow cycle unavailable; verified cache unchanged.");
+      });
+    }
+  }
+}
+
 export function startMarketCacheScheduler({ afterMarketCycle = null } = {}) {
   if (refreshTimer) {
     return {
@@ -56,14 +72,14 @@ export function startMarketCacheScheduler({ afterMarketCycle = null } = {}) {
 
   const intervalMs = getRefreshIntervalMs();
 
-  runEodCycle("Market cache initial load", afterMarketCycle)
+  runScheduledMarketCycle("Market cache initial load", afterMarketCycle)
     .catch((error) => {
       console.log("Market cache initial load failed:", error.message);
     });
 
   refreshTimer = setInterval(async () => {
     try {
-      await runEodCycle("Market cache checked", afterMarketCycle);
+      await runScheduledMarketCycle("Market cache checked", afterMarketCycle);
     } catch (error) {
       console.log("Market cache refresh failed:", error.message);
     }

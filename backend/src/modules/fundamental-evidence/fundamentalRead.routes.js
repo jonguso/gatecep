@@ -11,7 +11,13 @@ import {
 import { readNseMarketBoardScreeningEvidence } from "./nseMarketBoardScreeningEvidence.mjs";
 import { boardCanonicalSymbol } from "../market-cache/nseMarketBoardFeed.mjs";
 
+import { realProductionGrantRequired } from "../../middleware/realProductionGrant.r22b4.js";
+import { makePrivateAxysEndpoint } from "./axysPrivateResearch.mjs";
+
 const router = express.Router();
+const privateAxys=makePrivateAxysEndpoint();
+// Existing auth and REAL grant middleware; local/private owner gate before data access.
+router.get("/private-axys/:symbol",privateAxys.gate,authRequired,realProductionGrantRequired,privateAxys.read);
 
 // Separate authenticated public-data screening endpoint. Never replaces or
 // modifies the approved publication returned by GET /:symbol.

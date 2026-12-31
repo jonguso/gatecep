@@ -5,6 +5,7 @@ import { canonicalSecuritySymbol } from "../trading/securityIdentityService.js";
 import { buildPublishedRecoveryCandidate } from "../wealth-journey/goalRecoveryMarketEvidenceService.js";
 import { calculateSectorAccommodation, calculateSectorReduction } from "../trading/coachGDecisionAccommodationService.js";
 import { listRiskProfiles } from "../risk/riskProfiles.js";
+import {isNativeAxysPrivateScreen,PRIVATE_AXYS_METHOD,PRIVATE_AXYS_DISCLOSURE} from "./nativeAxysPrivateScreen.js";
 
 const text = v => String(v ?? "").trim();
 const num = v => ["number","string"].includes(typeof v) && text(v) !== "" && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -91,14 +92,15 @@ export function evaluateBrokerResearchScreen({screening,security,price,marketDat
   if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))return null;
   const t=Date.parse(v);return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===v?t:null;
  };
- const snapshot=Date.parse(s?.snapshotFetchedAt),note=exactDate(s?.sourceNoteDate),bench=exactDate(b?.asOf),
+ const native=isNativeAxysPrivateScreen(s);
+ const note=exactDate(s?.sourceNoteDate),snapshot=native?note:Date.parse(s?.snapshotFetchedAt),bench=exactDate(b?.asOf),
   quoteDate=exactDate(marketDate),inputDate=exactDate(s?.metricsAsOf);
  const finite=v=>typeof v==="number"&&Number.isFinite(v);
  if(!security||["ETF","REIT"].includes(security.sector)||s?.symbol!==security.symbol||s.source!=="AIB-AXYS"||
-    s.scope!=="SCREENING_ONLY"||s.ratingEligible!==false||!Number.isFinite(now)||!Number.isFinite(snapshot)||
+    (!native&&s.scope!=="SCREENING_ONLY")||s.ratingEligible!==false||!Number.isFinite(now)||!Number.isFinite(snapshot)||
     snapshot>now+300000||now-snapshot>7*day||note===null||note>snapshot||note>now||quoteDate===null||note>quoteDate||
     bench===null||bench>snapshot||bench>now||bench>quoteDate||now-bench>120*day||
-    !["BOARD_DATED_REFERENCE","BOARD_SNAPSHOT"].includes(b?.origin)||!finite(b.ifb)||b.ifb<=0||b.ifb>100||b.equityRiskPremium!==5.5||
+    !(native?b?.origin==="H22_DATED_REFERENCE":["BOARD_DATED_REFERENCE","BOARD_SNAPSHOT"].includes(b?.origin))||!finite(b.ifb)||b.ifb<=0||b.ifb>100||b.equityRiskPremium!==5.5||
     !["ABSENT","VALID"].includes(s.brokerResearch?.inputDateState)||
     (s.brokerResearch.inputDateState==="ABSENT"&&s.metricsAsOf!==null)||
     (s.brokerResearch.inputDateState==="VALID"&&(inputDate===null||inputDate>snapshot||inputDate>quoteDate||s.inputDateStatus!=="DATED"))||
@@ -117,7 +119,7 @@ export function evaluateBrokerResearchScreen({screening,security,price,marketDat
   source:"AIB-AXYS",sourceNoteDate:s.sourceNoteDate,metricsAsOf:s.metricsAsOf,financialPeriodVerified:false,
   benchmark:{...b},quoteDate:marketDate,eps:m.earningsPerShare,bvps:m.bookValuePerShare,
   dps:finite(m.dividendPerShare)&&m.dividendPerShare>=0?m.dividendPerShare:null,
-  pe,pb,dividendYield,earningsYield,method:"BOARD_EARNINGS_YIELD_SCREEN"}};
+  pe,pb,dividendYield,earningsYield,method:native?PRIVATE_AXYS_METHOD:"BOARD_EARNINGS_YIELD_SCREEN"}};
 }
 
 export function canonicalRows(wealth) {
@@ -170,11 +172,12 @@ export function buildSecurityDecision({intent,prepared,report,quotes,wealth,dna,
     evaluateBrokerResearchScreen({screening,security,price,marketDate:quotes.marketDate,now}):null);
   const broker=market?.brokerResearch??null;
   const brokerEvidence=broker?[
+    ...(broker.method===PRIVATE_AXYS_METHOD?[PRIVATE_AXYS_DISCLOSURE]:[]),
     "AIB-AXYS source note "+broker.sourceNoteDate+"; financial reporting period unverified"+(broker.metricsAsOf?"; input date "+broker.metricsAsOf: "; financial input date not supplied"),
     "Verified NSE price "+broker.quoteDate+"; EPS "+money(broker.eps)+", BVPS "+money(broker.bvps)+
       ", P/E "+broker.pe.toFixed(2)+"×, P/B "+broker.pb.toFixed(2)+"×, earnings yield "+percent(broker.earningsYield)+
       ", dividend yield "+percent(broker.dividendYield),
-    "Dated IFB reference "+percent(broker.benchmark.ifb)+" ("+broker.benchmark.asOf+", "+(broker.benchmark.origin==="BOARD_DATED_REFERENCE"?"board reference":"market-board snapshot")+
+    "Dated IFB reference "+percent(broker.benchmark.ifb)+" ("+broker.benchmark.asOf+", "+(broker.benchmark.origin==="H22_DATED_REFERENCE"?"previously accepted H22 dated reference; not a live yield":broker.benchmark.origin==="BOARD_DATED_REFERENCE"?"board reference":"market-board snapshot")+
       "); equity risk premium "+broker.benchmark.equityRiskPremium+" percentage points. Static earnings yield, not a forecast."
   ]:[];
   const ratingReason=market?"":!target?"A verified recent NSE price is unavailable. ":

@@ -80,7 +80,10 @@ export function normalizeNseMarketBoardScreeningEvidence(snapshot,{now=Date.now(
  return {status:rows.size?"SCREENING_ONLY":"UNAVAILABLE",source:BOARD_URL,snapshotFetchedAt:new Date(received).toISOString(),
   rows:[...rows.values()].sort((a,b)=>a.symbol.localeCompare(b.symbol)),duplicateCanonicalSymbols:[...duplicates].sort(),unsupported,safeguards};
 }
-export async function readNseMarketBoardScreeningEvidence({fetchImpl,now=Date.now()}={}){
+// Legacy public screening is a compatibility path, not a native price or filing authority.
+// Default off: only an explicit server-side operator opt-in can enable website reads.
+export async function readNseMarketBoardScreeningEvidence({fetchImpl,now=Date.now(),enabled=process.env.NSE_LEGACY_BOARD_SCREENING_ENABLED==="true"}={}){
+ if(enabled!==true)return {status:"UNAVAILABLE",reason:"LEGACY_BOARD_SCREENING_DISABLED",rows:[],safeguards,source:BOARD_URL};
  const snapshot=fetchImpl?await readPublicBoardFeed("market",{fetchImpl}):await loadBoardFeed("market");
  return normalizeNseMarketBoardScreeningEvidence(snapshot,{now});
 }
