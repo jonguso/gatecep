@@ -82,12 +82,16 @@ function nuxtResolve(pool,root){
  }
  return visit(root,0);
 }
-export function parseMarketLensHTML(document){
+export function decodeMarketLensSecurityRows(document){
  const h=bounded(document),hit=h.match(/<script\b[^>]*\bid=["']__NUXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
  if(!hit)throw Error("MARKETLENS_NUXT_PAYLOAD_NOT_RECOGNIZED");
  const pool=JSON.parse(hit[1]);if(!Array.isArray(pool)||pool.length>200000)throw Error("MARKETLENS_NUXT_ARRAY_INVALID");
  const list=nuxtResolve(pool,2)?.["securities-list"]?.data;
  if(!Array.isArray(list)||!list.length||list.length>MAX_ROWS)throw Error("MARKETLENS_SECURITIES_NOT_RECOGNIZED");
+ return list;
+}
+export function parseMarketLensHTML(document){
+ const list=decodeMarketLensSecurityRows(document);
  const rows=[];let discarded=0;
  for(const x of list){
   if(!x||typeof x!=="object"||typeof x.symbol!=="string"||!/^[A-Z0-9.]{1,16}$/.test(x.symbol)){discarded++;continue;}

@@ -7,7 +7,7 @@ const reportNames={
  "Eaagads Ltd":"EGAD","Kakuzi Plc":"KUKZ","Kapchorua Tea Kenya Plc":"KAPC","The Limuru Tea Co. Plc":"LIMT",
  "Sasini Plc":"SASN","Williamson Tea Kenya Plc":"WTK","Car & General (K) Ltd":"CGEN",
  "ABSA Bank Kenya Plc":"ABSA","BK Group Plc":"BKG","Diamond Trust Bank Kenya Ltd":"DTK",
- "Equity Group Holdings Plc":"EQT","HFCB Group Plc":"HFCK","I&M Group Plc":"IM","KCB Group Plc":"KCB",
+ "Equity Group Holdings Plc":"EQT","HFCB Group Plc":"HFCB","I&M Group Plc":"IM","KCB Group Plc":"KCB",
  "NCBA Group Plc":"NCBA","Stanbic Holdings Plc":"SBIC","Standard Chartered Bank Kenya Ltd":"SCBK",
  "The Co-operative Bank of Kenya Ltd":"COOP","Family Bank Limited":"FMLY","Eveready East Africa Ltd":"EVRD",
  "Express Kenya Plc":"XPRS","Kenya Airways Ltd":"KQ","Longhorn Publishers Plc":"LKL","Nairobi Business Ventures Ltd":"NBV",

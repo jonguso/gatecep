@@ -12,7 +12,7 @@ export const NSE_SECURITIES = [
   { symbol: "DTK", aliases: ["DTB"], name: "Diamond Trust Bank Kenya Ltd", sector: "Banking" },
   { symbol: "EQT", aliases: ["EQTY"], name: "Equity Group Holdings Ltd", sector: "Banking" },
   { symbol: "FMLY", name: "Family Bank Limited", sector: "Banking" },
-  { symbol: "HFCK", name: "HF Group", sector: "Banking" },
+  { symbol: "HFCB", name: "HF Group", sector: "Banking" },
   { symbol: "IM", aliases: ["I&M", "I & M", "I AND M", "IMH"], name: "I&M Holdings Plc", sector: "Banking" },
   { symbol: "KCB", name: "KCB Group", sector: "Banking" },
   { symbol: "NCBA", name: "NCBA Group Plc", sector: "Banking" },
