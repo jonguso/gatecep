@@ -1,5 +1,6 @@
 // Read-only native Markets display. No vendor calls, provider selection, publication or writes.
 import { NSE_SECURITIES, applySecurityMaster } from "../../utils/nseSecurityMaster.js";
+import { isSessionQuote } from "./nseQuoteFreshness.js";
 export const MARKET_BOARD_CHECK_MS = 60000;
 const validSymbol = new Set(NSE_SECURITIES.map(s => s.symbol));
 const rejectedSource = /(demo|mock|fake|fallback|simulat|generated|synthetic|seed|bundled)/i;
@@ -32,15 +33,21 @@ export function normalizeMarketBoardSnapshot(payload,now=Date.now()) {
     (provider==="LOCAL_VERIFIED_EOD"&&payload.marketDate>expectedBoardEodDate(now))||
     !Array.isArray(payload.data)||payload.data.length<1||payload.data.length>250||
     !Number.isInteger(payload.count)||payload.count!==payload.data.length)throw Error("Verified NSE cache evidence is unavailable.");
-  const bySymbol=new Map();
+  const bySymbol=new Map(),seen=new Set();
+  let retired=false;
   for(const raw of payload.data){
     if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid verified quote.");
+    if(provider==="LOCAL_VERIFIED_EOD"&&String(raw.symbol??"").trim().toUpperCase()==="HFCK"){
+      if(retired)throw Error("Duplicate retired quote.");retired=true;continue;
+    }
     const mastered=applySecurityMaster(raw), symbol=mastered.symbol,price=raw.price;
-    if(!validSymbol.has(symbol)||bySymbol.has(symbol)||typeof price!=="number"||!Number.isFinite(price)||price<=0||
-       (raw.marketDate!=null&&raw.marketDate!==payload.marketDate)||
+    if(!validSymbol.has(symbol)||seen.has(symbol)||typeof price!=="number"||!Number.isFinite(price)||price<=0||
        (typeof raw.priceSource==="string"&&rejectedSource.test(raw.priceSource)))throw Error("Invalid or duplicate canonical market quote.");
+    seen.add(symbol);
+    if(!isSessionQuote(raw,payload,now))continue;
     bySymbol.set(symbol,{...mastered,price,lastPrice:price,hasVerifiedPrice:true});
   }
+  if(!bySymbol.size)throw Error("No session-qualified prices in verified NSE cache.");
   const rows=NSE_SECURITIES.map(s=>bySymbol.get(s.symbol)??{...s,price:null,lastPrice:null,prevClose:null,change:null,
     changePct:null,volume:null,turnover:null,bid:null,ask:null,hasLivePrice:false,hasVerifiedPrice:false,priceSource:null,quotedAt:null})
     .sort((a,b)=>a.symbol.localeCompare(b.symbol));

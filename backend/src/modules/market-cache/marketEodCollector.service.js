@@ -1,33 +1,15 @@
 import ApifyNseMarketDataAdapter from "../../services/marketData/ApifyNseMarketDataAdapter.js";
 import { readLatestVerifiedEodSnapshot, saveVerifiedEodSnapshot } from "./marketEod.repository.js";
+import { assertAutomaticEodSnapshot } from "./marketEodQuoteFreshness.js";
 import { getNairobiMarketClock, isEodCollectionDue } from "./marketEodPolicy.js";
 
 let lastAttemptKey = null;
 let lastAttemptAt = 0;
 
 export function assertVerifiedEodSnapshot(snapshot = {}) {
-  const minimumQuotes =
-    Number(process.env.MARKET_EOD_MINIMUM_QUOTES || 40);
-
-  if (
-    snapshot.valuationEligible !== true ||
-    snapshot.coverage !== "FULL_MARKET" ||
-    snapshot.canonicalCoverage !== "FULL_CANONICAL_MARKET"
-  ) {
-    throw new Error(
-      "The EOD collector requires a full, valuation-eligible canonical NSE market snapshot."
-    );
-  }
-
-  if (
-    Number(snapshot.count || snapshot.data?.length || 0) <
-    minimumQuotes
-  ) {
-    throw new Error(
-      `The EOD collector received fewer than ${minimumQuotes} verified NSE prices.`
-    );
-  }
-
+  // FULL_MARKET or PARTIAL_FRESH_MARKET only; the shared gate also enforces
+  // MARKET_EOD_MINIMUM_QUOTES and the full observed canonical identity set.
+  assertAutomaticEodSnapshot(snapshot);
   return true;
 }
 

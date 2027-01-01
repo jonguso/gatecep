@@ -2,6 +2,7 @@
 // This module performs no network, storage, goal or order operation.
 import {findCurrentNseSecurity} from "../../utils/nseSecurityMaster.js";
 import {canonicalSecuritySymbol} from "../trading/securityIdentityService.js";
+import {isSessionQuote} from "../../services/markets/nseQuoteFreshness.js";
 const text=v=>String(v??"").trim();
 const upper=v=>text(v).toUpperCase();
 const number=v=>!["number","string"].includes(typeof v)||text(v)===""?null:Number.isFinite(Number(v))?Number(v):null;
@@ -28,7 +29,7 @@ export function planRecoveryMarketScreen({wealth,quotes,sector,now=Date.now()}={
     map.set(symbol,{security,quote:q});
   }
   const candidates=[...map.values()].filter(({security,quote})=>!duplicates.has(security.symbol)&&positive(quote.price)&&
-    Number.isFinite(date(quote.quotedAt))&&date(quote.quotedAt)<=now+5*60000&&date(quote.quotedAt)>=date(quotes.marketDate)-day)
+    isSessionQuote(quote,quotes,now))
     .sort((a,b)=>a.security.symbol.localeCompare(b.security.symbol));
   return {status:"AVAILABLE",candidates,excludedInstrumentCount:unsupported.size,duplicateCount:duplicates.size};
 }

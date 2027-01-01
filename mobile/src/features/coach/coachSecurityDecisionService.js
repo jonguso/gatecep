@@ -7,6 +7,8 @@ import { calculateSectorAccommodation, calculateSectorReduction } from "../tradi
 import { listRiskProfiles } from "../risk/riskProfiles.js";
 import {isNativeAxysPrivateScreen,PRIVATE_AXYS_METHOD,PRIVATE_AXYS_DISCLOSURE} from "./nativeAxysPrivateScreen.js";
 
+import {isSessionQuote} from "../../services/markets/nseQuoteFreshness.js";
+
 const text = v => String(v ?? "").trim();
 const num = v => ["number","string"].includes(typeof v) && text(v) !== "" && Number.isFinite(Number(v)) ? Number(v) : null;
 const positive = v => num(v) !== null && num(v) > 0;
@@ -29,8 +31,7 @@ export function eligibleSecurityDecisionQuotes(quotes,security,now=Date.now()) {
     grouped.set(identity.symbol,{security:identity,quote:q});
   }
   return [...grouped.values()].filter(({security:identity,quote:q})=>{
-    const t=Date.parse(q.quotedAt);
-    return !duplicates.has(identity.symbol)&&positive(q.price)&&Number.isFinite(t)&&t<=now+300000&&t>=date-day;
+    return !duplicates.has(identity.symbol)&&positive(q.price)&&isSessionQuote(q,quotes,now);
   }).sort((a,b)=>a.security.symbol.localeCompare(b.security.symbol));
 }
 const percent = v => v === null ? "not available" : v.toFixed(2) + "%";

@@ -2,6 +2,9 @@ import { API_URL } from "../../config/apiConfig";
 import { userGetItem, userSetItem } from "../auth/userStorage";
 import { canonicalSecuritySymbol } from "../../features/trading/securityIdentityService";
 
+import { findCurrentNseSecurity } from "../../utils/nseSecurityMaster.js";
+import { isSessionQuote } from "./nseQuoteFreshness.js";
+
 const CACHE_KEY = "canonicalNseQuoteSnapshot";
 const MIN_REFRESH_MS = 45 * 1000;
 const MAX_STALE_MS = 24 * 60 * 60 * 1000;
@@ -68,7 +71,7 @@ function quoteStatus(snapshot, now = new Date()) {
   if (
     !snapshot ||
     !Array.isArray(snapshot.quotes) ||
-    snapshot.quotes.length === 0
+    normalizeRows({ ...snapshot, data:snapshot.quotes }, now.getTime()).length === 0
   ) return "UNAVAILABLE";
 
   if (
@@ -98,7 +101,7 @@ function quoteStatus(snapshot, now = new Date()) {
     : "STALE";
 }
 
-function normalizeRows(payload = {}) {
+function normalizeRows(payload = {}, now=Date.now()) {
   const rows = Array.isArray(payload)
     ? payload
     : Array.isArray(payload?.data)
@@ -106,18 +109,24 @@ function normalizeRows(payload = {}) {
     : Array.isArray(payload?.prices)
       ? payload.prices
       : [];
-  return rows.map((row) => {
-    const ticker = symbol(row?.symbol ?? row?.ticker ?? row?.code);
+  const map=new Map(),seen=new Set(),duplicates=new Set();
+  for(const row of rows){
+    const ticker = findCurrentNseSecurity(symbol(row?.symbol ?? row?.ticker ?? row?.code))?.symbol;
+    if(!ticker)continue;
+    if(seen.has(ticker)){duplicates.add(ticker);continue;}
+    seen.add(ticker);
     const price = number(row?.lastPrice ?? row?.currentPrice ?? row?.price ?? row?.close);
-    return ticker && price > 0 ? {
+    if(!(price>0)||!isSessionQuote(row,payload,now)||SYNTHETIC_SOURCE.test(String(row?.priceSource??"")))continue;
+    map.set(ticker,{
       symbol: ticker,
       price,
       previousClose: number(row?.previousClose ?? row?.prevClose),
       change: number(row?.change),
       changePct: number(row?.changePct ?? row?.percentChange),
-      quotedAt: row?.quotedAt ?? row?.updatedAt ?? payload?.generatedAt ?? new Date().toISOString()
-    } : null;
-  }).filter(Boolean);
+      quotedAt: row.quotedAt
+    });
+  }
+  return [...map.values()].filter(q=>!duplicates.has(q.symbol));
 }
 
 function sourceName(payload = {}) {
@@ -126,7 +135,8 @@ function sourceName(payload = {}) {
 }
 
 export function buildNsePriceMap(snapshot = {}) {
-  return (Array.isArray(snapshot?.quotes) ? snapshot.quotes : []).reduce((map, quote) => {
+  if(quoteStatus(snapshot)==="UNAVAILABLE")return {};
+  return normalizeRows({...snapshot,data:snapshot?.quotes}).reduce((map, quote) => {
     map[quote.symbol] = {
       price: quote.price,
       lastPrice: quote.price,
@@ -186,7 +196,8 @@ async function fetchSnapshot() {
 }
 
 export async function loadCanonicalNseQuotes({ force = false } = {}) {
-  const cached = await readCache();
+  const stored = await readCache();
+  const cached=stored?{...stored,quotes:normalizeRows({...stored,data:stored.quotes})}:null;
   if (!force && cached && ageMs(cached.receivedAt) < MIN_REFRESH_MS) {
     return { ...cached, status: quoteStatus(cached) };
   }
@@ -194,7 +205,7 @@ export async function loadCanonicalNseQuotes({ force = false } = {}) {
   try {
     return await inFlight;
   } catch (error) {
-    if (cached && ageMs(cached.receivedAt) <= MAX_STALE_MS) {
+    if (cached && quoteStatus(cached)!=="UNAVAILABLE" && ageMs(cached.receivedAt) <= MAX_STALE_MS) {
       return { ...cached, status: "STALE", error: error?.message || "Market prices are temporarily unavailable." };
     }
     return {
@@ -216,7 +227,7 @@ export function overlayCanonicalNseQuotes(holdings = [], snapshot = {}) {
   const priceMap = eligible ? buildNsePriceMap(snapshot) : {};
   let updatedCount = 0;
   const enriched = (Array.isArray(holdings) ? holdings : []).map((holding) => {
-    const ticker = symbol(holding?.symbol ?? holding?.ticker ?? holding?.code);
+    const ticker = findCurrentNseSecurity(symbol(holding?.symbol ?? holding?.ticker ?? holding?.code))?.symbol;
     const quote = priceMap[ticker];
     if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) {
       return { ...holding, marketPriceStatus: "BROKER_VALUATION" };
@@ -233,7 +244,7 @@ export function overlayCanonicalNseQuotes(holdings = [], snapshot = {}) {
       currentValue: quantity * quote.price,
       marketPriceStatus: valuationStatus,
       marketPriceSource: snapshot?.source,
-      marketPriceUpdatedAt: quote.quotedAt || snapshot?.generatedAt
+      marketPriceUpdatedAt: quote.quotedAt
     };
   });
   return { holdings: enriched, updatedCount, totalCount: enriched.length };

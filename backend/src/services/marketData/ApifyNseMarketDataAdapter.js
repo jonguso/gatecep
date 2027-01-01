@@ -1,7 +1,8 @@
 import axios from "axios";
 import { normalizeApifyNseRows, resolveApifyAsOf, resolveApifySource } from "./ApifyNseNormalizer.js";
 import { assertFreshApifyNseQuote, normalizeApifyActorId } from "./ApifyNsePolicy.js";
-import { NSE_SECURITIES, getSecurityBySymbol } from "../../data/nseSecurityMaster.js";
+import { NSE_SECURITIES } from "../../data/nseSecurityMaster.js";
+import { qualifyEodRows, quoteMarketDate, minimumEodQuotes } from "../../modules/market-cache/marketEodQuoteFreshness.js";
 
 const clean = (value) => String(value ?? "").trim();
 
@@ -52,56 +53,26 @@ const adapter = {
     const payload = response.data || [];
     const asOf = resolveApifyAsOf(payload);
     assertFreshApifyNseQuote(asOf);
-    const data = normalizeApifyNseRows(payload, asOf);
+    const data = normalizeApifyNseRows(payload);
     if (!data.length) throw new Error("Apify NSE Actor returned no usable quote rows.");
     const provider = "APIFY_NSE_KENYA_MARKET_DATA";
     const inputRows = Array.isArray(payload)
       ? payload.filter((row) => !row?.exchange || String(row.exchange).toUpperCase() === "NSE").length
       : 0;
     const categories = [...new Set((Array.isArray(payload) ? payload : []).map((row) => row?.category).filter(Boolean))];
-    const canonicalSymbols = new Set(
-      NSE_SECURITIES.map((item) => String(item.symbol || "").trim().toUpperCase())
-    );
-    const coveredCanonicalSymbols = new Set(
-      data
-        .map((row) => {
-          const providerSymbol = String(
-            row?.symbol ?? row?.ticker ?? ""
-          ).trim();
-
-          if (!providerSymbol) return null;
-
-          const security = getSecurityBySymbol(providerSymbol);
-          const canonicalSymbol = String(
-            security?.symbol || ""
-          ).trim().toUpperCase();
-
-          return canonicalSymbols.has(canonicalSymbol)
-            ? canonicalSymbol
-            : null;
-        })
-        .filter(Boolean)
-    );
-    const hasFullCanonicalCoverage =
-      canonicalSymbols.size > 0 &&
-      coveredCanonicalSymbols.size === canonicalSymbols.size;
+    const marketDate=quoteMarketDate(asOf);
+    const qualification=qualifyEodRows(data,{marketDate,generatedAt:asOf});
+    const fullIdentity=data.length===inputRows&&!categories.length&&
+      qualification.canonicalObservedSymbols.length===NSE_SECURITIES.length;
+    const eligible=fullIdentity&&qualification.count>=Math.max(minimumEodQuotes(),NSE_SECURITIES.length-1);
     return {
-      provider,
-      upstreamSource: resolveApifySource(payload),
-      valuationEligible: true,
-      coverage: data.length < inputRows || categories.length ? "PARTIAL_RANKED_MARKET" : "FULL_MARKET",
-      canonicalCoverage:
-        hasFullCanonicalCoverage
-          ? "FULL_CANONICAL_MARKET"
-          : "PARTIAL_CANONICAL_MARKET",
-      canonicalCount: NSE_SECURITIES.length,
-      pricedCount: data.length,
-      unpricedCount: Math.max(0, canonicalSymbols.size - coveredCanonicalSymbols.size),
-      categories,
-      generatedAt: asOf,
-      marketDate: String(asOf).slice(0, 10),
-      count: data.length,
-      data: data.map((row) => ({ ...row, priceSource: provider, quotedAt: row.quotedAt || asOf }))
+      provider,upstreamSource:resolveApifySource(payload),valuationEligible:eligible,
+      coverage:fullIdentity?qualification.coverage:"PARTIAL_RANKED_MARKET",
+      canonicalCoverage:fullIdentity?"FULL_CANONICAL_MARKET":"PARTIAL_CANONICAL_MARKET",
+      canonicalObservedSymbols:qualification.canonicalObservedSymbols,
+      canonicalCount:qualification.canonicalCount,pricedCount:qualification.pricedCount,
+      unpricedCount:qualification.unpricedCount,categories,generatedAt:asOf,marketDate,
+      count:qualification.count,data:qualification.data.map(row=>({...row,priceSource:provider}))
     };
   }
 };

@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {normalizeMarketBoardSnapshot,readMarketBoardSnapshot,expectedBoardEodDate,boardEvidenceLabel,createMarketBoardRefreshController} from "../../../mobile/src/services/markets/marketBoardAutoRefresh.js";
 const NOW=Date.parse("2026-12-31T11:00:00Z"),DATE="2026-12-30",GEN="2026-12-30T12:21:00Z";
 const payload=(overrides={})=>({ok:true,provider:"LOCAL_VERIFIED_EOD",valuationEligible:true,marketDate:DATE,generatedAt:GEN,count:2,
- data:[{symbol:"EQTY",price:100.5,priceSource:"LOCAL_VERIFIED_EOD",volume:100},{symbol:"SCOM",price:33.55,priceSource:"LOCAL_VERIFIED_EOD",volume:20}],...overrides});
+ data:[{symbol:"EQTY",price:100.5,priceSource:"LOCAL_VERIFIED_EOD",quotedAt:GEN,volume:100},{symbol:"SCOM",price:33.55,priceSource:"LOCAL_VERIFIED_EOD",quotedAt:GEN,volume:20}],...overrides});
 test("native verified cache maps canonical aliases, preserves quote and source date; counts only priced rows",()=>{
  const s=normalizeMarketBoardSnapshot(payload(),NOW);
  assert.equal(s.verifiedRows.length,2);assert(s.rows.length>2);
@@ -48,7 +48,7 @@ test("active foreground schedules automatic refresh, no overlap, updates checks 
 test("foreground failure and older response retain last good data with clear refresh failure",async()=>{
  const t=timerHarness();let n=0,last;
  const c=createMarketBoardRefreshController({...t,now:()=>NOW,request:async()=>{
-  n++;if(n===2)throw Error("offline");return normalizeMarketBoardSnapshot(payload(n===3?{marketDate:"2026-12-29"}:{}),NOW);
+  n++;if(n===2)throw Error("offline");return normalizeMarketBoardSnapshot(payload(n===3?{marketDate:"2026-12-29",generatedAt:"2026-12-29T12:21:00Z",data:payload().data.map(r=>({...r,quotedAt:"2026-12-29T12:21:00Z"}))}:{}),NOW);
  },onState:s=>last=s});
  c.setActive(true);await flush();t.tick(60000);await flush();
  assert.match(last.error,/Refresh failed/);assert.equal(last.snapshot.marketDate,DATE);
@@ -59,7 +59,7 @@ test("blur aborts and late result cannot render, subsequent focus safely reloads
  const t=timerHarness();let release,last,signal,n=0;
  const c=createMarketBoardRefreshController({...t,now:()=>NOW,onState:s=>last=s,request:({signal:s})=>{n++;signal=s;if(n===1)return new Promise(r=>release=r);return Promise.resolve(normalizeMarketBoardSnapshot(payload(),NOW));}});
  c.setActive(true);await flush();const first=c.reload();c.setActive(false);assert(signal.aborted);
- release(normalizeMarketBoardSnapshot(payload({marketDate:"2026-12-29"}),NOW));await first;await flush();assert.equal(last.snapshot,null);
+ release(normalizeMarketBoardSnapshot(payload({marketDate:"2026-12-29",generatedAt:"2026-12-29T12:21:00Z",data:payload().data.map(r=>({...r,quotedAt:"2026-12-29T12:21:00Z"}))}),NOW));await first;await flush();assert.equal(last.snapshot,null);
  c.setActive(true);await flush();assert.equal(last.snapshot.marketDate,DATE);c.setActive(false);
 });
 test("timeout fails closed and schedules retry; no request while unfocused",async()=>{

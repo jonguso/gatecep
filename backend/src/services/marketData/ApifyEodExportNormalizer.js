@@ -1,5 +1,7 @@
 import crypto from "crypto";
 import { applySecurityMaster } from "../../data/nseSecurityMaster.js";
+import { explicitApifyQuoteAt } from "./ApifyNseNormalizer.js";
+import { qualifyEodRows } from "../../modules/market-cache/marketEodQuoteFreshness.js";
 import { parseCsv } from "./MyStocksCsvNormalizer.js";
 
 const clean = (value) => String(value ?? "").replace(/^\uFEFF/, "").trim();
@@ -68,14 +70,7 @@ export function normalizeApifyEodExport({ fileText, csvText, fileName } = {}) {
     const exchange = clean(row.exchange ?? row.market ?? row.exchangeCode).toUpperCase();
     const rawSymbol = clean(row.ticker ?? row.symbol ?? row.code).toUpperCase().replace(/\.(NR|NSE)$/i, "");
     const price = numberOrNull(row.price ?? row.price_kes ?? row.lastPrice ?? row.close);
-    const quotedAt = clean(
-      row.scraped_at ??
-      row.scrapedAt ??
-      row.quotedAt ??
-      row.timestamp ??
-      row.last_updated ??
-      row.retrieved_at
-    );
+    const quotedAt = explicitApifyQuoteAt(row);
     if (exchange && exchange !== "NSE" && exchange !== "NAIROBI SECURITIES EXCHANGE") {
       rejected.push({ row: index + 1, symbol: rawSymbol, reason: "NOT_NSE" });
       return;
@@ -112,6 +107,7 @@ export function normalizeApifyEodExport({ fileText, csvText, fileName } = {}) {
       priceSource: "APIFY_MANUAL_EOD",
       hasLivePrice: false
     });
+    if(bySymbol.has(mastered.symbol))throw Error("Duplicate canonical manual EOD quote.");
     bySymbol.set(mastered.symbol, mastered);
   });
 
@@ -122,13 +118,15 @@ export function normalizeApifyEodExport({ fileText, csvText, fileName } = {}) {
   }
   const marketDate = marketDateAtNairobi(upstreamTimestamp);
   if (!marketDate) throw new Error("The Apify export is missing a valid upstream quote timestamp.");
+  const verified=qualifyEodRows(data,{marketDate,generatedAt:new Date(upstreamTimestamp).toISOString()});
+  if(verified.count!==data.length)throw Error("Manual EOD export contains a price outside its explicit market date.");
   const checksum = canonicalChecksum(data);
   return {
     provider: "APIFY_MANUAL_EOD",
     upstreamSource: "APIFY_AFRICAN_STOCK_MARKET_DATA",
     kind: `APIFY_${parsed.format}_EOD_EXPORT`,
     format: parsed.format,
-    coverage: "FULL_MARKET",
+    coverage: verified.coverage,
     valuationEligible: true,
     marketDate,
     generatedAt: new Date(upstreamTimestamp).toISOString(),

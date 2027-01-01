@@ -1,4 +1,5 @@
 import { applySecurityMaster } from "../../data/nseSecurityMaster.js";
+import { quoteInstant } from "../../modules/market-cache/marketEodQuoteFreshness.js";
 
 const clean = (value) => String(value ?? "").trim();
 const numeric = (value) => {
@@ -38,42 +39,16 @@ function isNseRow(row = {}) {
   return !exchange || exchange === "NSE" || exchange === "NAIROBI SECURITIES EXCHANGE";
 }
 
+// Prefer explicit upstream quote fields. A malformed preferred field stays invalid.
+export function explicitApifyQuoteAt(row) {
+  const value=clean(row?.quotedAt ?? row?.last_updated ?? row?.quoteTime ?? row?.asOf ??
+    row?.updatedAt ?? row?.timestamp ?? row?.marketDate ?? row?.market_date);
+  const t=quoteInstant(value);
+  return Number.isFinite(t) ? new Date(t).toISOString() : "";
+}
 export function resolveApifyAsOf(payload) {
-  const rows = candidateRows(payload);
-
-  const candidates = (
-    rows.length
-      ? rows
-      : [Array.isArray(payload) ? payload[0] || {} : payload || {}]
-  )
-    .map((row) =>
-      clean(
-        row?.asOf ??
-        row?.generatedAt ??
-        row?.updatedAt ??
-        row?.last_updated ??
-        row?.timestamp ??
-        row?.quoteTime ??
-        row?.scrapedAt ??
-        row?.scraped_at ??
-        row?.marketDate ??
-        row?.market_date
-      )
-    )
-    .filter((value) =>
-      Number.isFinite(Date.parse(value))
-    );
-
-  if (!candidates.length) {
-    return "";
-  }
-
-  return candidates.reduce(
-    (latest, value) =>
-      Date.parse(value) > Date.parse(latest)
-        ? value
-        : latest
-  );
+  const dates=candidateRows(payload).filter(isNseRow).map(explicitApifyQuoteAt).filter(Boolean).sort();
+  return dates.at(-1) || "";
 }
 
 export function resolveApifySource(payload) {
@@ -81,13 +56,13 @@ export function resolveApifySource(payload) {
   return clean(first.source ?? first.provider ?? first.dataSource ?? "NSE Kenya Market Data");
 }
 
-export function normalizeApifyNseRows(payload, fallbackAsOf) {
+export function normalizeApifyNseRows(payload) {
   return candidateRows(payload).filter(isNseRow).map((row) => {
     const symbol = clean(row?.symbol ?? row?.ticker ?? row?.code ?? row?.securityCode ?? row?.counter ?? row?.security)
       .toUpperCase().replace(/\.(NR|NSE)$/i, "");
     const price = numeric(row?.lastPrice ?? row?.currentPrice ?? row?.marketPrice ?? row?.price ?? row?.price_kes ?? row?.close ?? row?.lastTradedPrice);
     if (!symbol || !(price > 0)) return null;
-    const quotedAt = clean(row?.quotedAt ?? row?.asOf ?? row?.updatedAt ?? row?.last_updated ?? row?.timestamp ?? row?.quoteTime ?? row?.scrapedAt ?? row?.scraped_at ?? fallbackAsOf);
+    const quotedAt = explicitApifyQuoteAt(row);
     return applySecurityMaster({
       ...row,
       symbol,

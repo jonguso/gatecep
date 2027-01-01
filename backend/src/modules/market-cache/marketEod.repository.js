@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { pool } from "../../database/db.js";
+import { qualifyEodRows, assertAutomaticEodSnapshot, minimumEodQuotes, validMarketDate, quoteInstant, CANONICAL_QUOTE_COUNT } from "./marketEodQuoteFreshness.js";
 import { normalizeDatabaseMarketDate } from "./marketDate.js";
 
 const numberOrNull = (value) => {
@@ -24,31 +25,35 @@ const positiveNumberOrNull = (value) => {
     : null;
 };
 
-function normalizeRows(rows = []) {
-  const bySymbol = new Map();
-  rows.forEach((row) => {
-    const symbol = String(row?.symbol || "").trim().toUpperCase();
-    const price = numberOrNull(row?.price ?? row?.lastPrice);
-    if (!symbol || !(price > 0)) return;
-    bySymbol.set(symbol, { ...row, symbol, price, lastPrice: price });
-  });
-  return [...bySymbol.values()];
-}
-
 export async function saveVerifiedEodSnapshot(snapshot = {}) {
   if (snapshot?.valuationEligible !== true) throw new Error("Only valuation-eligible market data can be persisted as verified EOD.");
-  const marketDate = String(snapshot.marketDate || "").slice(0, 10);
-  const generatedAt = new Date(snapshot.generatedAt || "");
-  const rows = normalizeRows(snapshot.data);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(marketDate)) throw new Error("Verified EOD snapshot requires a market date.");
-  if (!Number.isFinite(generatedAt.getTime())) throw new Error("Verified EOD snapshot requires a valid generated timestamp.");
-  if (!rows.length) throw new Error("Verified EOD snapshot contains no usable prices.");
+  const marketDate=snapshot.marketDate;
+  const generatedAt=new Date(quoteInstant(snapshot.generatedAt));
+  if(!validMarketDate(marketDate)||!Number.isFinite(generatedAt.getTime())||generatedAt.getTime()>Date.now()+300000)
+    throw Error("Verified EOD snapshot requires a valid market date and timestamp.");
+  // Preserve the existing authorized manual EOD entry, but never silently substitute a timestamp.
+  const qualification=snapshot.provider==="APIFY_NSE_KENYA_MARKET_DATA"
+    ? assertAutomaticEodSnapshot(snapshot)
+    : snapshot.provider==="APIFY_MANUAL_EOD"
+      ? qualifyEodRows(snapshot.data,snapshot)
+      : null;
+  if(!qualification||qualification.count!==snapshot.data.length||qualification.count<minimumEodQuotes())
+    throw Error("Verified EOD snapshot includes unqualified rows or provider.");
+  const rows=qualification.data;
 
   const payloadHash = String(snapshot.checksum || "").trim()
     || crypto.createHash("sha256").update(JSON.stringify(rows)).digest("hex");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Do not overwrite any legacy HFCK-bearing historical session, even on a forced
+    // or manual re-collection of that date. New canonical sessions need no migration.
+    const retired = await client.query(
+      `SELECT s.id FROM public.market_eod_snapshots s
+        WHERE s.provider = $1 AND s.market_date = $2 AND EXISTS
+          (SELECT 1 FROM public.market_eod_quotes q WHERE q.snapshot_id = s.id AND upper(trim(q.symbol)) = 'HFCK')
+        FOR UPDATE OF s`, ["LOCAL_VERIFIED_EOD",marketDate]);
+    if(retired.rows.length)throw Error("Historical HFCK snapshot is preserved; same-date replacement held.");
     const saved = await client.query(
       `INSERT INTO public.market_eod_snapshots
         (provider, upstream_source, market_date, generated_at, coverage, quote_count, payload_hash)
@@ -66,7 +71,7 @@ export async function saveVerifiedEodSnapshot(snapshot = {}) {
         snapshot.provider || snapshot.upstreamSource || "VERIFIED_UPSTREAM",
         marketDate,
         generatedAt.toISOString(),
-        snapshot.coverage || "FULL_MARKET",
+        qualification.coverage,
         rows.length,
         payloadHash
       ]
@@ -94,7 +99,7 @@ export async function saveVerifiedEodSnapshot(snapshot = {}) {
           numberOrNull(row.ask),
           positiveNumberOrNull(row.sharesOutstanding),
           positiveNumberOrNull(row.marketCapitalization),
-          new Date(row.quotedAt || snapshot.generatedAt).toISOString()
+          row.quotedAt
         ]
       );
     }
@@ -126,7 +131,7 @@ export async function readLatestVerifiedEodSnapshot() {
       ORDER BY symbol`,
     [snapshot.id]
   );
-  const data = quoteResult.rows.map((row) => ({
+  const storedRows = quoteResult.rows.map((row) => ({
     symbol: row.symbol,
     name: row.name,
     sector: row.sector,
@@ -145,18 +150,30 @@ export async function readLatestVerifiedEodSnapshot() {
     priceSource: "LOCAL_VERIFIED_EOD",
     hasLivePrice: false
   }));
+  const marketDate=normalizeDatabaseMarketDate(snapshot.market_date);
+  let qualified;
+  try{
+    qualified=qualifyEodRows(storedRows,{marketDate,generatedAt:snapshot.generated_at},{allowRetired:true});
+  }catch{
+    qualified={data:[],count:0,pricedCount:0,unpricedCount:CANONICAL_QUOTE_COUNT,coverage:"PARTIAL_FRESH_MARKET"};
+  }
+  const minimum=snapshot.upstream_source==="APIFY_MANUAL_EOD"
+    ? minimumEodQuotes()
+    : Math.max(minimumEodQuotes(),CANONICAL_QUOTE_COUNT-1);
+  // The historical database remains intact. This current read view alone excludes
+  // retired identities and prices not belonging to the snapshot's market date.
   return {
     provider: "LOCAL_VERIFIED_EOD",
     upstreamSource: snapshot.upstream_source,
-    valuationEligible: true,
-    coverage: snapshot.coverage,
-    marketDate: normalizeDatabaseMarketDate(snapshot.market_date),
+    valuationEligible: qualified.count>=minimum,
+    coverage: qualified.coverage,
+    marketDate,
     generatedAt: snapshot.generated_at,
     collectedAt: snapshot.collected_at,
     payloadHash: snapshot.payload_hash,
-    pricedCount: data.length,
-    unpricedCount: 0,
-    count: data.length,
-    data
+    pricedCount: qualified.pricedCount,
+    unpricedCount: qualified.unpricedCount,
+    count: qualified.count,
+    data: qualified.data
   };
 }
